@@ -21,5 +21,9 @@ CREATE INDEX ix_requester_files_attachment ON requester_files (attachment_id);
 -- The items linked to a task: who sees its files, and whether retention must keep them.
 CREATE INDEX ix_inbox_linked_task ON inbox_items (linked_id) WHERE linked_kind = 'task';
 
+-- The API token that uploaded the file; empty when none did (a session, an agent, SpaceMan itself). NULL for uploads from
+-- before this column: nobody knows, so they count as nobody's own.
+ALTER TABLE attachments ADD COLUMN uploaded_token_id TEXT;
+
 -- +goose Down
 SELECT 'forward-only migrations: restore the pre-migration snapshot instead';

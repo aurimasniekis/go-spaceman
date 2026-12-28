@@ -44,6 +44,9 @@ func TestMigration0103RequesterFiles(t *testing.T) {
 		count("SELECT count(*) FROM attachments") != 2 || count("SELECT count(*) FROM attachment_refs") != 1 {
 		t.Fatal("the migration changed existing rows or handed a file over")
 	}
+	if n := count("SELECT count(*) FROM attachments WHERE uploaded_token_id IS NULL"); n != 2 {
+		t.Fatalf("%d of 2 older uploads have no known token", n)
+	}
 	exec(`INSERT INTO requester_files (task_id, attachment_id, handed_over_by, handed_over_at) VALUES ('tsk_1', 'att_1', 'r', 1), ('tsk_1', 'att_2', 'r', 1), ('tsk_2', 'att_2', 'r', 1)`)
 	if _, err := s.wdb.ExecContext(ctx, `INSERT INTO requester_files (task_id, attachment_id, handed_over_by, handed_over_at) VALUES ('tsk_1', 'att_1', 'r', 2)`); err == nil {
 		t.Fatal("the same file twice for a task")

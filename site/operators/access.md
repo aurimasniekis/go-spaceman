@@ -82,7 +82,8 @@ items are not found, including items another token of the same user filed), and 
 those items are linked to. `attachment:read_own` reads only the files an agent
 [handed to the requester](/guide/agent-tools#files-for-the-requester) for those items: the item and the task list them in
 `requester_files`, and any other attachment is not found, the token's own uploads included. A replaced token doesn't see
-what the old one filed, so fetch the files first. `inquiry:read_own` reads only the
+what the old one filed, so fetch the files first. Every requester whose item is linked to a task sees all of the task's files,
+also when the item is linked later: give requesters who must not see each other's files separate tasks. `inquiry:read_own` reads only the
 [inquiries](../reference/cli/inquiry) the token asked itself. With `inbox:read`, `queue:read`, `attachment:read` or `inquiry:read` a token reads everything, as before. Linking an inbox item
 to a task needs `queue:read`.
 
@@ -96,7 +97,15 @@ A token for a service that files inbox items in every space and reads back only 
 spaceman token create intake --grant 'operator:*+inbox:write+inbox:read_own+queue:read_own' --expires-in-days 90
 ```
 
-Add `+attachment:read_own` so that it can also download the files agents hand over for its items.
+Add `+attachment:read_own` so that it can also download the files agents hand over for its items, and `+attachment:write` so
+that it can upload files for them. Without `attachment:read`, a token can put only two kinds of files in `attachment_ids`:
+those it uploaded itself, and those handed over for its items. Any other ID is refused like an unknown one. A new token has to
+upload a file again, and so does any such token for files uploaded before the upgrade that added `attachment:read_own`.
+
+::: warning Don't add `queue:read` to such a grant
+`queue:read` opens every task of the space, and lets the token link its items to any of them. With `attachment:read_own` it then
+also reads the files handed to other requesters.
+:::
 
 A token for a service that only asks a space read-only questions, once an installation administrator has turned them on there:
 

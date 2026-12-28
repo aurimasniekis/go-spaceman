@@ -2383,7 +2383,7 @@ export interface paths {
         put?: never;
         /**
          * Upload an attachment
-         * @description A multipart form with one `file` field. The media type is sniffed from the content. Reference the returned `uri` (or `id`) from the item that uses it; unreferenced uploads are removed after 24 hours.
+         * @description A multipart form with one `file` field. The media type is sniffed from the content. Reference the returned `uri` (or `id`) from the item that uses it; unreferenced uploads are removed after 24 hours. A caller without attachment:read can reference only what it uploaded itself, with the same API token, and files handed over for the inbox items it filed.
          */
         post: operations["upload-attachment"];
         delete?: never;

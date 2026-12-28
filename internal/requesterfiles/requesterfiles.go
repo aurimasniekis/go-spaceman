@@ -130,8 +130,16 @@ func (svc *Service) Share(ctx context.Context, actor audit.Actor, spaceID string
 		case !old.TakenBackAt.Valid:
 			out.File.Caption, out.File.HandedOverAt = old.Caption, time.UnixMicro(old.HandedOverAt).UTC()
 			return nil
-		case in.WorkerRun != "":
-			return apperr.New(apperr.CodeForbidden, "this file was taken back from the requester; only control can hand it over again")
+		}
+		if in.WorkerRun != "" {
+			// By content, so that uploading the same file again makes no difference.
+			back, err := tx.Q.WasContentTakenBack(ctx, db.WasContentTakenBackParams{TaskID: t.ID, Sha256: a.Sha256})
+			if err != nil {
+				return err
+			}
+			if back {
+				return apperr.New(apperr.CodeForbidden, "this file was taken back from the requester; only control can hand it over again")
+			}
 		}
 		n, err := tx.Q.CountRequesterFiles(ctx, t.ID)
 		if err != nil {

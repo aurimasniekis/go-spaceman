@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ### Changed
 
+- **Stricter check of attachment references (security-relevant, ADR-0132).** A caller without `attachment:read` can put only files it uploaded itself, with the same API token, and files handed over for the inbox items it filed in `attachment_ids` of inbox items, tasks, messages and human actions; any other ID is refused like an unknown one. Files uploaded before this release don't count as its own: upload them again. Nothing changes for callers with `attachment:read`, which every whole role includes, or for agents.
 - The admin MCP's `list_runs` pages through the API, so it reaches runs older than the newest 500. It still returns 20 rows by default; the live runs older than those come on top of the first page, `limit` goes up to 500 instead of 100, and the answer no longer has `total` or `total_at_least`.
 - Central sums up the recordings it refuses for runs it has no record of (those of a purged space) in one warning per node connection, with their number and space IDs, instead of one warning for each. A refused run that exists is still warned about, now with the run and space IDs.
 

@@ -62,7 +62,7 @@ func (q *Queries) ExportAttachmentStats(ctx context.Context, spaceID string) (Ex
 }
 
 const exportAttachments = `-- name: ExportAttachments :many
-SELECT id, space_id, sha256, size, mime, name, uploaded_by, created_at FROM attachments WHERE space_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3
+SELECT id, space_id, sha256, size, mime, name, uploaded_by, created_at, uploaded_token_id FROM attachments WHERE space_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3
 `
 
 type ExportAttachmentsParams struct {
@@ -89,6 +89,7 @@ func (q *Queries) ExportAttachments(ctx context.Context, arg ExportAttachmentsPa
 			&i.Name,
 			&i.UploadedBy,
 			&i.CreatedAt,
+			&i.UploadedTokenID,
 		); err != nil {
 			return nil, err
 		}

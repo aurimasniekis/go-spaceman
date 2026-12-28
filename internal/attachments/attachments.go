@@ -40,6 +40,8 @@ type Attachment struct {
 	SHA256     string    `json:"sha256"`
 	UploadedBy string    `json:"uploaded_by"`
 	CreatedAt  time.Time `json:"created_at"`
+	// UploadedToken is the API token that uploaded the file, "" for none. Only an upload sets it; reads leave it out.
+	UploadedToken string `json:"-"`
 	// Inline reports whether browsers may display it inline (raster images only); everything else is downloaded.
 	Inline bool `json:"inline"`
 }
@@ -113,18 +115,29 @@ func CleanName(name string) string {
 // Upload stores one file in a space. The content is written before the transaction (no I/O inside it); a rejected
 // upload leaves unreferenced content that garbage collection removes.
 func (svc *Service) Upload(ctx context.Context, actor audit.Actor, spaceID, name string, r io.Reader) (*Attachment, error) {
+	return svc.UploadWith(ctx, actor, "", spaceID, name, r)
+}
+
+// UploadWith is Upload for a request that used an API token ("" for none): the token is recorded, so that CheckOwn
+// recognizes its uploads.
+func (svc *Service) UploadWith(ctx context.Context, actor audit.Actor, tokenID, spaceID, name string, r io.Reader) (*Attachment, error) {
 	c, err := svc.WriteContent(ctx, r)
 	if err != nil {
 		return nil, err
 	}
-	return svc.Register(ctx, actor, spaceID, name, c, "")
+	a := svc.Prepare(actor, spaceID, name, c, "")
+	a.UploadedToken = tokenID
+	return svc.register(ctx, actor, a)
 }
 
 // Register records content already written with WriteContent as an attachment of a space, checking the space and its
 // quota and auditing the upload. The media type is sniffed from the content's first bytes; hint (a type the uploader
 // claims) refines it only where sniffing cannot tell (contentType).
 func (svc *Service) Register(ctx context.Context, actor audit.Actor, spaceID, name string, c Content, hint string) (*Attachment, error) {
-	a := svc.Prepare(actor, spaceID, name, c, hint)
+	return svc.register(ctx, actor, svc.Prepare(actor, spaceID, name, c, hint))
+}
+
+func (svc *Service) register(ctx context.Context, actor audit.Actor, a *Attachment) (*Attachment, error) {
 	if err := svc.s.W().TxNamed(ctx, "attachments.upload", func(tx *store.Tx) error { return svc.RegisterTx(ctx, tx, actor, a) }); err != nil {
 		return nil, err
 	}
@@ -165,7 +178,7 @@ func (svc *Service) RegisterTx(ctx context.Context, tx *store.Tx, actor audit.Ac
 	}
 	a.CreatedAt = tx.Now
 	if err := tx.Q.InsertAttachment(ctx, db.InsertAttachmentParams{ID: a.ID, SpaceID: a.SpaceID, Sha256: a.SHA256, Size: a.Size, Mime: a.MIME,
-		Name: a.Name, UploadedBy: actor.ID, CreatedAt: tx.NowMicros()}); err != nil {
+		Name: a.Name, UploadedBy: actor.ID, UploadedTokenID: sql.NullString{String: a.UploadedToken, Valid: true}, CreatedAt: tx.NowMicros()}); err != nil {
 		return err
 	}
 	if actor.Type == audit.ActorSystem {
@@ -238,13 +251,46 @@ func (svc *Service) OpenContent(ctx context.Context, sha256 string) (io.ReadSeek
 	return svc.blobs.Open(ctx, sha256)
 }
 
+func errNotOfSpace(id string) error {
+	return apperr.New(apperr.CodeInvalid, "attachment %q is not an attachment of this space", id)
+}
+
+// CheckOwn is the check of attachment references for a caller that may not read the space's attachments: each must be a file
+// the user uploaded to the space with this very API token (without one, when tokenID is ""), or, with filed, one GetFiled
+// returns to the token. Any other is refused with the error Reference has for an unknown ID. Uploads from before the token
+// was recorded are nobody's own.
+func CheckOwn(ctx context.Context, q *db.Queries, spaceID, userID, tokenID string, filed bool, attachmentIDs []string) error {
+	for _, id := range attachmentIDs {
+		if userID == "" {
+			return errNotOfSpace(id)
+		}
+		own, err := q.IsOwnUpload(ctx, db.IsOwnUploadParams{ID: id, SpaceID: spaceID, UserID: userID, TokenID: sql.NullString{String: tokenID, Valid: true}})
+		if err != nil {
+			return err
+		}
+		if own {
+			continue
+		}
+		if !filed || tokenID == "" {
+			return errNotOfSpace(id)
+		}
+		_, err = q.GetFiledRequesterAttachment(ctx, db.GetFiledRequesterAttachmentParams{ID: id, SpaceID: spaceID, UserID: userID, TokenID: tokenID})
+		if errors.Is(err, sql.ErrNoRows) {
+			return errNotOfSpace(id)
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Reference records, inside the caller's transaction, that an item uses attachments. Every attachment must belong to the
 // item's space.
 func Reference(ctx context.Context, tx *store.Tx, spaceID, ownerKind, ownerID string, attachmentIDs []string) error {
 	for _, id := range attachmentIDs {
 		r, err := tx.Q.GetAttachment(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && r.SpaceID != spaceID) {
-			return apperr.New(apperr.CodeInvalid, "attachment %q is not an attachment of this space", id)
+			return errNotOfSpace(id)
 		} else if err != nil {
 			return err
 		}

@@ -1,5 +1,5 @@
 -- name: InsertAttachment :exec
-INSERT INTO attachments (id, space_id, sha256, size, mime, name, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+INSERT INTO attachments (id, space_id, sha256, size, mime, name, uploaded_by, uploaded_token_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetAttachment :one
 SELECT * FROM attachments WHERE id = ?;
@@ -38,6 +38,10 @@ SELECT r.owner_id, a.id, a.space_id, a.sha256, a.size, a.mime, a.name, a.uploade
 FROM attachments a JOIN attachment_refs r ON r.attachment_id = a.id
 WHERE r.owner_kind = sqlc.arg(owner_kind) AND r.owner_id IN (sqlc.slice(owner_ids)) ORDER BY a.created_at, a.id;
 
+-- name: IsOwnUpload :one
+SELECT EXISTS (SELECT 1 FROM attachments WHERE id = sqlc.arg(id) AND space_id = sqlc.arg(space_id) AND uploaded_by = sqlc.arg(user_id)
+  AND uploaded_token_id = sqlc.arg(token_id)) AS own;
+
 -- An attachment only while it is handed over (ADR-0132) for a task that an inbox item the API token filed is linked to. The
 -- filer conditions are those of ListOwnInboxItems (ADR-0117).
 -- name: GetFiledRequesterAttachment :one
@@ -55,6 +59,10 @@ ORDER BY f.handed_over_at, f.attachment_id;
 
 -- name: GetRequesterFile :one
 SELECT * FROM requester_files WHERE task_id = ? AND attachment_id = ?;
+
+-- name: WasContentTakenBack :one
+SELECT EXISTS (SELECT 1 FROM requester_files f JOIN attachments a ON a.id = f.attachment_id
+WHERE f.task_id = sqlc.arg(task_id) AND f.taken_back_at IS NOT NULL AND a.sha256 = sqlc.arg(sha256)) AS taken_back;
 
 -- name: CountRequesterFiles :one
 SELECT count(*) FROM requester_files WHERE task_id = ? AND taken_back_at IS NULL;

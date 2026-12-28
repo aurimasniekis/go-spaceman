@@ -196,6 +196,9 @@ func RegisterQueue(svc *queue.Service, ib *inbox.Service) func(api huma.API, d *
 				Body TaskBody
 			}) (*taskOut, error) {
 				t, _, err := Idempotent(ctx, d, "create-task", in.IdempotencyKey, map[string]any{"space": in.SpaceID, "body": in.Body}, false, func() (*queue.Task, error) {
+					if err := d.checkAttachments(ctx, in.SpaceID, in.Body.AttachmentIDs); err != nil {
+						return nil, err
+					}
 					ci := queue.CreateInput{Title: in.Body.Title, Objective: in.Body.Objective, Acceptance: in.Body.Acceptance, Kind: in.Body.Kind, Priority: in.Body.Priority,
 						Status: in.Body.Status, ParentID: in.Body.ParentID, Exclusions: in.Body.Exclusions, AssigneeRole: in.Body.AssigneeRole, Workspace: in.Body.Workspace,
 						DependsOn: in.Body.DependsOn, AttachmentIDs: in.Body.AttachmentIDs, Triggers: []string{queue.TriggerOperator}}

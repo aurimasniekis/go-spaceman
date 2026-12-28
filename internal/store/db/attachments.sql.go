@@ -66,7 +66,7 @@ func (q *Queries) DeleteUnreferencedAttachments(ctx context.Context, before int6
 }
 
 const getAttachment = `-- name: GetAttachment :one
-SELECT id, space_id, sha256, size, mime, name, uploaded_by, created_at FROM attachments WHERE id = ?
+SELECT id, space_id, sha256, size, mime, name, uploaded_by, created_at, uploaded_token_id FROM attachments WHERE id = ?
 `
 
 func (q *Queries) GetAttachment(ctx context.Context, id string) (Attachment, error) {
@@ -81,12 +81,13 @@ func (q *Queries) GetAttachment(ctx context.Context, id string) (Attachment, err
 		&i.Name,
 		&i.UploadedBy,
 		&i.CreatedAt,
+		&i.UploadedTokenID,
 	)
 	return i, err
 }
 
 const getFiledRequesterAttachment = `-- name: GetFiledRequesterAttachment :one
-SELECT a.id, a.space_id, a.sha256, a.size, a.mime, a.name, a.uploaded_by, a.created_at FROM attachments a
+SELECT a.id, a.space_id, a.sha256, a.size, a.mime, a.name, a.uploaded_by, a.created_at, a.uploaded_token_id FROM attachments a
 WHERE a.id = ?1 AND a.space_id = ?2 AND EXISTS (
   SELECT 1 FROM requester_files f JOIN inbox_items i ON i.linked_id = f.task_id AND i.linked_kind = 'task'
   WHERE f.attachment_id = a.id AND f.taken_back_at IS NULL AND i.space_id = a.space_id AND i.source_kind = 'operator'
@@ -119,6 +120,7 @@ func (q *Queries) GetFiledRequesterAttachment(ctx context.Context, arg GetFiledR
 		&i.Name,
 		&i.UploadedBy,
 		&i.CreatedAt,
+		&i.UploadedTokenID,
 	)
 	return i, err
 }
@@ -148,18 +150,19 @@ func (q *Queries) GetRequesterFile(ctx context.Context, arg GetRequesterFilePara
 }
 
 const insertAttachment = `-- name: InsertAttachment :exec
-INSERT INTO attachments (id, space_id, sha256, size, mime, name, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO attachments (id, space_id, sha256, size, mime, name, uploaded_by, uploaded_token_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertAttachmentParams struct {
-	ID         string
-	SpaceID    string
-	Sha256     string
-	Size       int64
-	Mime       string
-	Name       string
-	UploadedBy string
-	CreatedAt  int64
+	ID              string
+	SpaceID         string
+	Sha256          string
+	Size            int64
+	Mime            string
+	Name            string
+	UploadedBy      string
+	UploadedTokenID sql.NullString
+	CreatedAt       int64
 }
 
 func (q *Queries) InsertAttachment(ctx context.Context, arg InsertAttachmentParams) error {
@@ -171,6 +174,7 @@ func (q *Queries) InsertAttachment(ctx context.Context, arg InsertAttachmentPara
 		arg.Mime,
 		arg.Name,
 		arg.UploadedBy,
+		arg.UploadedTokenID,
 		arg.CreatedAt,
 	)
 	return err
@@ -196,6 +200,30 @@ func (q *Queries) InsertAttachmentRef(ctx context.Context, arg InsertAttachmentR
 		arg.CreatedAt,
 	)
 	return err
+}
+
+const isOwnUpload = `-- name: IsOwnUpload :one
+SELECT EXISTS (SELECT 1 FROM attachments WHERE id = ?1 AND space_id = ?2 AND uploaded_by = ?3
+  AND uploaded_token_id = ?4) AS own
+`
+
+type IsOwnUploadParams struct {
+	ID      string
+	SpaceID string
+	UserID  string
+	TokenID sql.NullString
+}
+
+func (q *Queries) IsOwnUpload(ctx context.Context, arg IsOwnUploadParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, isOwnUpload,
+		arg.ID,
+		arg.SpaceID,
+		arg.UserID,
+		arg.TokenID,
+	)
+	var own bool
+	err := row.Scan(&own)
+	return own, err
 }
 
 const listAttachmentRefs = `-- name: ListAttachmentRefs :many
@@ -235,7 +263,7 @@ func (q *Queries) ListAttachmentRefs(ctx context.Context, attachmentID string) (
 }
 
 const listAttachmentsByOwner = `-- name: ListAttachmentsByOwner :many
-SELECT a.id, a.space_id, a.sha256, a.size, a.mime, a.name, a.uploaded_by, a.created_at FROM attachments a JOIN attachment_refs r ON r.attachment_id = a.id
+SELECT a.id, a.space_id, a.sha256, a.size, a.mime, a.name, a.uploaded_by, a.created_at, a.uploaded_token_id FROM attachments a JOIN attachment_refs r ON r.attachment_id = a.id
 WHERE r.owner_kind = ?1 AND r.owner_id = ?2 ORDER BY a.created_at, a.id
 `
 
@@ -262,6 +290,7 @@ func (q *Queries) ListAttachmentsByOwner(ctx context.Context, arg ListAttachment
 			&i.Name,
 			&i.UploadedBy,
 			&i.CreatedAt,
+			&i.UploadedTokenID,
 		); err != nil {
 			return nil, err
 		}
@@ -543,4 +572,21 @@ func (q *Queries) TakeBackRequesterFile(ctx context.Context, arg TakeBackRequest
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const wasContentTakenBack = `-- name: WasContentTakenBack :one
+SELECT EXISTS (SELECT 1 FROM requester_files f JOIN attachments a ON a.id = f.attachment_id
+WHERE f.task_id = ?1 AND f.taken_back_at IS NOT NULL AND a.sha256 = ?2) AS taken_back
+`
+
+type WasContentTakenBackParams struct {
+	TaskID string
+	Sha256 string
+}
+
+func (q *Queries) WasContentTakenBack(ctx context.Context, arg WasContentTakenBackParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, wasContentTakenBack, arg.TaskID, arg.Sha256)
+	var taken_back bool
+	err := row.Scan(&taken_back)
+	return taken_back, err
 }

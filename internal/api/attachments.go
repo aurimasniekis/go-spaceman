@@ -10,6 +10,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/attachments"
 	"github.com/aurimasniekis/go-spaceman/internal/authz"
 )
@@ -41,6 +42,27 @@ func attachmentOut(a *attachments.Attachment) *AttachmentOut {
 		URI: attachments.URIScheme + a.ID}
 }
 
+// checkAttachments checks the attachment IDs a caller names in something it writes. With attachment:read any attachment of
+// the space passes (attachments.Reference checks the space); without it only the caller's own (attachments.CheckOwn). Every
+// operation that takes attachment_ids calls it.
+func (d *Deps) checkAttachments(ctx context.Context, spaceID string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	p := PrincipalFrom(ctx)
+	if d.Authz == nil || p == nil {
+		return apperr.New(apperr.CodeForbidden, "forbidden")
+	}
+	if d.Authz.AllowedAll(p.Subjects(), spaceID, authz.AttachmentRead) {
+		return nil
+	}
+	user := ""
+	if p.User != nil {
+		user = p.User.ID
+	}
+	return attachments.CheckOwn(ctx, d.Store.R(), spaceID, user, p.TokenID, d.Authz.AllowedAll(p.Subjects(), spaceID, authz.AttachmentReadOwn), ids)
+}
+
 // UploadBodyReadTimeout is the total time an attachment upload's body may take to arrive. Every other operation keeps
 // huma's 5 s default; an upload of up to http.max_upload_bytes (25 MiB by default) needs more, and 10 minutes is a
 // floor of about 43 KiB/s at that size. The idle bound (http.read_idle_timeout) still applies to each read within it.
@@ -52,7 +74,8 @@ func RegisterAttachments(svc *attachments.Service) func(api huma.API, d *Deps) {
 		tags := []string{"attachments"}
 		huma.Register(api, huma.Operation{OperationID: "upload-attachment", Method: http.MethodPost, Path: "/spaces/{space_id}/attachments",
 			Summary: "Upload an attachment", Description: "A multipart form with one `file` field. The media type is sniffed from the content. " +
-				"Reference the returned `uri` (or `id`) from the item that uses it; unreferenced uploads are removed after 24 hours.",
+				"Reference the returned `uri` (or `id`) from the item that uses it; unreferenced uploads are removed after 24 hours. " +
+				"A caller without attachment:read can reference only what it uploaded itself, with the same API token, and files handed over for the inbox items it filed.",
 			Tags: tags, DefaultStatus: http.StatusCreated, BodyReadTimeout: UploadBodyReadTimeout},
 			func(ctx context.Context, in *struct {
 				SpacePath
@@ -65,7 +88,7 @@ func RegisterAttachments(svc *attachments.Service) func(api huma.API, d *Deps) {
 				defer func() { _ = f.Close() }()
 				out, _, err := Idempotent(ctx, d, "upload-attachment", in.IdempotencyKey, map[string]any{"space": in.SpaceID, "name": f.Filename, "size": f.Size}, false,
 					func() (*AttachmentOut, error) {
-						a, err := svc.Upload(ctx, Actor(ctx), in.SpaceID, f.Filename, f)
+						a, err := svc.UploadWith(ctx, Actor(ctx), PrincipalFrom(ctx).TokenID, in.SpaceID, f.Filename, f)
 						if err != nil {
 							return nil, err
 						}

@@ -135,8 +135,16 @@ func TestRequesterFileRepeatTakeBackAndAudit(t *testing.T) {
 		t.Fatalf("after take-back %+v, audited %d", tk.RequesterFiles, audited("attachment.taken_back"))
 	}
 	code(t, f.call(f.wrk, shareTool, args, nil), apperr.CodeForbidden)
+	// The same bytes under a new ID and name are the same file; for another task, or by control, they are not refused.
+	same, err := f.d.Attachments.Upload(f.ctx, audit.System, "spc_a", "renamed.png", strings.NewReader("content of shot.png"))
+	must(t, err)
+	copied := map[string]any{"task_id": own, "attachment": same.ID}
+	code(t, f.call(f.wrk, shareTool, copied, nil), apperr.CodeForbidden)
+	must(t, f.call(f.wrk, shareTool, map[string]any{"task_id": f.task("spc_a", "", f.wrk.RunID), "attachment": same.ID}, nil))
+	must(t, f.call(f.ctrl, shareTool, copied, nil))
+	must(t, f.call(f.ctrl, takeBackTool, copied, nil))
 	must(t, f.call(f.ctrl, shareTool, args, &again))
-	if !again.Created || again.Caption != "other" || again.LinkedItems != 1 || audited("attachment.handed_over") != 2 {
+	if !again.Created || again.Caption != "other" || again.LinkedItems != 1 || audited("attachment.handed_over") != 4 {
 		t.Fatalf("handed over again %+v", again)
 	}
 }

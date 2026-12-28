@@ -260,8 +260,8 @@ there are now. A task has at most 20 handed-over files, and handing over the sam
 
 Control takes a file back with **`spaceman_requester_file_take_back`**, and a person or token with `queue:write` with
 `DELETE /api/v1/spaces/{space_id}/tasks/{task_id}/requester-files/{attachment_id}`. The requester no longer sees the file but
-keeps what was already downloaded. After that only control can hand the same file over for the task again. The audit log
-records `attachment.handed_over` and `attachment.taken_back`.
+keeps what was already downloaded. After that only control can hand the same file over for the task again;
+uploading the same content anew makes no difference while the file that was taken back exists. The audit log records `attachment.handed_over` and `attachment.taken_back`.
 
 A handed-over file stays at least 30 days, whatever shorter attachment retention the space has. The requester's token needs
 `attachment:read_own` to read it ([narrowed grants](/operators/access#narrowed-grants-and-own-item-reads)).

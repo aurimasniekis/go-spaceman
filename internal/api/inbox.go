@@ -124,6 +124,9 @@ func RegisterInbox(svc *inbox.Service) func(api huma.API, d *Deps) {
 				}
 				it, _, err := Idempotent(ctx, d, "create-inbox-item", in.IdempotencyKey, map[string]any{"space": in.SpaceID, "body": in.Body}, false,
 					func() (*inbox.Item, error) {
+						if err := d.checkAttachments(ctx, in.SpaceID, in.Body.AttachmentIDs); err != nil {
+							return nil, err
+						}
 						it, _, err := svc.Create(ctx, Actor(ctx), in.SpaceID, inbox.CreateInput{SourceKind: "operator", SourceID: Actor(ctx).ID, SourceLabel: label, SourceTokenID: p.TokenID,
 							Title: in.Body.Title, ContentType: in.Body.ContentType, Body: in.Body.Body, Urgency: in.Body.Urgency,
 							AttachmentIDs: in.Body.AttachmentIDs, CorrelationID: in.Body.CorrelationID,

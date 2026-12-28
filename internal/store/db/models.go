@@ -135,14 +135,15 @@ type ApprovalPolicy struct {
 }
 
 type Attachment struct {
-	ID         string
-	SpaceID    string
-	Sha256     string
-	Size       int64
-	Mime       string
-	Name       string
-	UploadedBy string
-	CreatedAt  int64
+	ID              string
+	SpaceID         string
+	Sha256          string
+	Size            int64
+	Mime            string
+	Name            string
+	UploadedBy      string
+	CreatedAt       int64
+	UploadedTokenID sql.NullString
 }
 
 type AttachmentRef struct {

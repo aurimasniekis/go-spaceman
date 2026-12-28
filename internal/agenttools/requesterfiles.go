@@ -59,7 +59,7 @@ func (r *Registry) registerRequesterFiles() {
 			return out, nil
 		})
 	Add(r, "spaceman_requester_file_take_back", "Take back a file handed to the requester of a task (control only): they no longer see it, but keep what they already downloaded. "+
-		"The attachment stays in the space. A worker cannot hand the same file over for that task again; you can.",
+		"The attachment stays in the space. A worker cannot hand the same file over for that task again, also not uploaded anew; you can.",
 		control, false, func(ctx context.Context, p *fleet.RunPrincipal, in requesterFileIn) (any, error) {
 			id := AttachmentIDs([]string{in.Attachment})[0]
 			if err := r.d.RequesterFiles.TakeBack(ctx, actor(p), p.SpaceID, in.TaskID, id); err != nil {
