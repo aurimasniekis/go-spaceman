@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -360,15 +361,27 @@ func TestLoginTimingWallClock(t *testing.T) {
 	f := newFx(t)
 	f.bootstrap()
 	// Medians of interleaved attempts must be within 25%. Interleaving makes load drift affect both kinds alike; up to
-	// three rounds are measured and one in range passes. A missing dummy hash would make unknown accounts orders of
-	// magnitude faster in every round.
+	// three rounds are measured and one in range passes. A missing dummy hash would leave unknown accounts
+	// without the Argon2id work, far outside the band in every round.
+	//
+	// Neither kind may get a fixed place in the sequence. Every verification allocates the Argon2id memory, so left
+	// alone the garbage collector tends to run on every second login, which with a fixed order is one kind only (ADR-0071).
+	// So the heap is collected before each attempt, outside the timed part, the order alternates from pair to pair, and
+	// each attempt has its own source IP (two sharing one would make the first insert the IP's throttle row and the
+	// second update it).
 	round := func(r int) (known, unknown time.Duration) {
 		var kd, ud []time.Duration
 		for i := range 21 {
-			for _, email := range []string{"admin@example.com", "nobody@example.com"} {
+			emails := []string{"admin@example.com", "nobody@example.com"}
+			if i%2 == 1 {
+				slices.Reverse(emails)
+			}
+			for j, email := range emails {
 				f.clk.Advance(time.Hour)
+				ip := "203.0." + itoa(114+r) + "." + itoa(2*i+j)
+				runtime.GC()
 				start := time.Now()
-				_, _ = f.svc.Login(f.ctx, LoginInput{Email: email, Password: "wrong password!!", Meta: SessionMeta{IP: "203.0." + itoa(114+r) + "." + itoa(i)}})
+				_, _ = f.svc.Login(f.ctx, LoginInput{Email: email, Password: "wrong password!!", Meta: SessionMeta{IP: ip}})
 				if email == "nobody@example.com" {
 					ud = append(ud, time.Since(start))
 				} else {
