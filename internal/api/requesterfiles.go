@@ -7,6 +7,8 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/aurimasniekis/go-spaceman/internal/authz"
+	"github.com/aurimasniekis/go-spaceman/internal/inbox"
+	"github.com/aurimasniekis/go-spaceman/internal/queue"
 	"github.com/aurimasniekis/go-spaceman/internal/requesterfiles"
 )
 
@@ -14,6 +16,43 @@ import (
 // lists are part of the inbox item and the task.
 var RequesterFileRules = map[string]Rule{
 	"take-back-requester-file": InSpace(authz.QueueWrite),
+}
+
+// hideHandlers leaves handed_over_by out of every answer that carries a task or an inbox item, unless the caller has full
+// read of it (queue:read, inbox:read). It is the one place that does, for reads and writes alike: a write permission needs
+// no read permission. A new answer type that carries either belongs here.
+func (d *Deps) hideHandlers(ctx huma.Context, _ string, v any) (any, error) {
+	var tasks []*queue.Task
+	var items []*inbox.Item
+	switch b := v.(type) {
+	case *queue.Task:
+		tasks = []*queue.Task{b}
+	case QueueOut:
+		tasks = b.Tasks
+	case ResumeOut:
+		tasks = []*queue.Task{b.Task}
+	case *inbox.Item:
+		items = []*inbox.Item{b}
+	case InboxPage:
+		items = b.Items
+	default:
+		return v, nil
+	}
+	p := PrincipalFrom(ctx.Context())
+	full := func(perm authz.Permission) bool {
+		return d.Authz != nil && p != nil && d.Authz.AllowedAll(p.Subjects(), ctx.Param("space_id"), perm)
+	}
+	if len(tasks) > 0 && !full(authz.QueueRead) {
+		for _, t := range tasks {
+			requesterfiles.HideHandlers(t.RequesterFiles)
+		}
+	}
+	if len(items) > 0 && !full(authz.InboxRead) {
+		for _, it := range items {
+			requesterfiles.HideHandlers(it.RequesterFiles)
+		}
+	}
+	return v, nil
 }
 
 // RegisterRequesterFiles registers taking a hand-over back.

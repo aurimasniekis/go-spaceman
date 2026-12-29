@@ -1,4 +1,5 @@
 import { MantineProvider } from '@mantine/core'
+import { notifications } from '@mantine/notifications'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -60,6 +61,18 @@ describe('files handed to the requester', () => {
     expect(del).toHaveBeenCalledWith('/spaces/{space_id}/tasks/{task_id}/requester-files/{attachment_id}', {
       params: { path: { space_id: 'spc_1', task_id: 'tsk_1', attachment_id: files[1].attachment_id } },
     })
+  })
+
+  it('says why a take-back failed and offers it again', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const toast = vi.spyOn(notifications, 'show')
+    del.mockImplementation((() => Promise.resolve({ error: { detail: 'nothing is handed over' }, response: new Response(null, { status: 404 }) })) as never)
+    const invalidate = await show(true)
+    const button = screen.getByRole('button', { name: 'Take back report.html' })
+    fireEvent.click(button)
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Could not take the file back', message: 'nothing is handed over' })))
+    await waitFor(() => expect(button).toBeEnabled())
+    expect(invalidate).not.toHaveBeenCalled()
   })
 
   it('shows nothing without hand-overs', async () => {

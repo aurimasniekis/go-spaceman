@@ -19148,7 +19148,7 @@
             "type": "string"
           },
           "handed_over_by": {
-            "description": "The run that handed it over. Left out for callers that read only what their token filed",
+            "description": "The run that handed it over. Left out for callers without queue:read (on a task) or inbox:read (on an inbox item)",
             "type": "string"
           },
           "mime": {

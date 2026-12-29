@@ -12,6 +12,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/auth"
 	"github.com/aurimasniekis/go-spaceman/internal/authz"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
+	"github.com/aurimasniekis/go-spaceman/internal/queue"
 	"github.com/aurimasniekis/go-spaceman/internal/requesterfiles"
 )
 
@@ -175,6 +176,44 @@ func TestRequesterFilesOverHTTP(t *testing.T) {
 			t.Fatalf("%s: %+v", path, d.RequesterFiles)
 		}
 	}
+	// Task writes answer with the whole task: a token that may write the queue but not read it gets no run ID from any.
+	writer := issue("writer", "queue:write", "queue:read_own")
+	policy := map[string]any{"max_active": 2, "incident_insertion": "top", "incident_preempts": true, "escalation_reorders": false,
+		"incident_workers": "pause", "incident_resume": "manual", "version": 0}
+	expect(t, full.do("PUT", base+"/queue/policy", policy), 200)
+	work := post(full, base+"/tasks", map[string]any{"title": "work", "status": "ready"})
+	share(work.ID, shot)
+	task := base + "/tasks/" + work.ID
+	write := func(c *client, method, path string, body map[string]any, hidden bool) {
+		t.Helper()
+		var header []string
+		if body["status"] != nil || body["title"] != nil || body["decision"] != nil {
+			header = []string{"If-Match", api.ETag(get(full, task).Version)}
+		}
+		r := c.do(method, path, body, header...)
+		expect(t, r, 200)
+		if got := string(r.body); !strings.Contains(got, shot) || strings.Contains(got, "handed_over_by") == hidden {
+			t.Fatalf("%s %s: %s", method, path, got)
+		}
+	}
+	write(writer, "POST", task+"/status", map[string]any{"status": "running"}, true)
+	write(writer, "POST", task+"/escalate", map[string]any{"reason": "soon"}, true)
+	write(writer, "POST", task+"/move", map[string]any{"to": "top"}, true)
+	write(writer, "PUT", task+"/dependencies", map[string]any{"depends_on": []string{}}, true)
+	write(writer, "PUT", task, map[string]any{"title": "work", "objective": "", "acceptance": "", "priority": "high", "exclusions": []string{}}, true)
+	write(full, "POST", task+"/move", map[string]any{"to": "top"}, false)
+	post(full, base+"/tasks", map[string]any{"title": "outage", "kind": "incident", "status": "ready"}) // preempts work
+	write(writer, "POST", task+"/resume", nil, true)
+	// An untrusted source's incident is a proposal the writer decides.
+	prop, _, err := h.c.Queue.Create(ctx, actor, alpha, queue.CreateInput{Title: "proposal", Kind: "incident", Status: queue.Ready,
+		Triggers: []string{"subscription:sub_00000000000000000000000000"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task = base + "/tasks/" + prop.ID
+	share(prop.ID, shot)
+	write(writer, "POST", task+"/incident", map[string]any{"decision": "dismiss"}, true)
+
 	expect(t, a.do("GET", base+"/attachments/"+shot, nil), 200)
 	content := a.raw("GET", base+"/attachments/"+shot+"/content", nil)
 	expect(t, content, 200)

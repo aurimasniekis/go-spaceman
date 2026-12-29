@@ -10,7 +10,6 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/authz"
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
-	"github.com/aurimasniekis/go-spaceman/internal/requesterfiles"
 )
 
 // InboxRules are the authorization rules of the inbox operations.
@@ -108,9 +107,6 @@ func RegisterInbox(svc *inbox.Service) func(api huma.API, d *Deps) {
 				if err != nil {
 					return nil, d.fail(ctx, "inbox.get", err)
 				}
-				if !sc.Full {
-					requesterfiles.HideHandlers(it.RequesterFiles)
-				}
 				return &inboxItemOut{ETag: ETag(it.Version), Body: it}, nil
 			})
 		huma.Register(api, huma.Operation{OperationID: "create-inbox-item", Method: http.MethodPost, Path: "/spaces/{space_id}/inbox",
@@ -181,9 +177,6 @@ func RegisterInbox(svc *inbox.Service) func(api huma.API, d *Deps) {
 				}
 				if err != nil {
 					return nil, d.fail(ctx, "inbox.status", err)
-				}
-				if !sc.Full {
-					requesterfiles.HideHandlers(it.RequesterFiles)
 				}
 				return &inboxItemOut{ETag: ETag(it.Version), Body: it}, nil
 			})

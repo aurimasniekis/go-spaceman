@@ -11724,8 +11724,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
     each one over; a person with write access takes one back after a confirmation (`spaceman task take-back-file` from the
     CLI). The Telegram Mini App shows them without taking back.
   - `requester_files` entries carry `handed_over_by` (the run; only agents hand over). It is **left out** of every answer
-    to an own-scoped read (`get-inbox-item`, `set-inbox-status`, `list-tasks`, `get-task`), so a requester sees what it saw
-    before.
+    that carries a task or an inbox item when the caller lacks `queue:read` (task) or `inbox:read` (item): reads and writes
+    alike, decided in one place, so a requester sees what it saw before.
   - **Stricter access check (security-relevant change):** `create-task` with `from_inbox_item` needs read access to the item:
     `inbox:read`, or `inbox:read_own` for one the same token filed. Otherwise the answer is the 404 of an unknown item and
     nothing is created.

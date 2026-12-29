@@ -11,7 +11,6 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/authz"
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
 	"github.com/aurimasniekis/go-spaceman/internal/queue"
-	"github.com/aurimasniekis/go-spaceman/internal/requesterfiles"
 )
 
 // QueueRules are the authorization rules of the queue operations.
@@ -138,9 +137,6 @@ func RegisterQueue(svc *queue.Service, ib *inbox.Service) func(api huma.API, d *
 					}
 					l = slices.DeleteFunc(l, func(t *queue.Task) bool { return !own[t.ID] })
 					p = queue.Policy{}
-					for _, t := range l {
-						requesterfiles.HideHandlers(t.RequesterFiles)
-					}
 				}
 				return &struct{ Body QueueOut }{Body: QueueOut{Tasks: l, Policy: p}}, nil
 			})
@@ -164,9 +160,6 @@ func RegisterQueue(svc *queue.Service, ib *inbox.Service) func(api huma.API, d *
 				t, err := svc.Get(ctx, in.SpaceID, in.TaskID)
 				if err != nil {
 					return nil, d.fail(ctx, "queue.get", err)
-				}
-				if !sc.Full {
-					requesterfiles.HideHandlers(t.RequesterFiles)
 				}
 				return taskResult(t), nil
 			})

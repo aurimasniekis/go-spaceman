@@ -43,10 +43,10 @@ type File struct {
 	SHA256       string    `json:"sha256"`
 	Caption      string    `json:"caption,omitempty" doc:"The agent's note on the file (plain text, untrusted)"`
 	HandedOverAt time.Time `json:"handed_over_at"`
-	HandedOverBy string    `json:"handed_over_by,omitempty" doc:"The run that handed it over. Left out for callers that read only what their token filed"`
+	HandedOverBy string    `json:"handed_over_by,omitempty" doc:"The run that handed it over. Left out for callers without queue:read (on a task) or inbox:read (on an inbox item)"`
 }
 
-// HideHandlers removes who handed the files over, for a requester's own-scoped read: run IDs are the space's business.
+// HideHandlers removes who handed the files over, for a caller without full read: run IDs are the space's business.
 func HideHandlers(files []*File) {
 	for _, f := range files {
 		f.HandedOverBy = ""

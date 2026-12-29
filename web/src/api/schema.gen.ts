@@ -13298,7 +13298,7 @@ export interface components {
             caption?: string;
             /** Format: date-time */
             handed_over_at: string;
-            /** @description The run that handed it over. Left out for callers that read only what their token filed */
+            /** @description The run that handed it over. Left out for callers without queue:read (on a task) or inbox:read (on an inbox item) */
             handed_over_by?: string;
             /** @description Media type sniffed from the content */
             mime: string;
