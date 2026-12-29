@@ -21,6 +21,7 @@ it comes from and where SpaceMan enforces it.
 | Event automation depth (`event_depth`) | 8 | 1–64 | SpaceMan ingestions an inbound event may already have passed through; deeper events are quarantined ([event loops](/guide/events#event-loops-between-installations)) | event ingestion |
 | Task deadline (`task_deadline_minutes`) | none | 0–43,200 | how long a top-level task runs before you are told | deadline timer |
 | Attachment storage (`storage_quota_bytes`; installation default `artifacts.space_quota_bytes`) | 1 GiB | 1 MiB–1 TiB | attachment bytes stored for the space | uploads and event payloads |
+| Files handed to the requester (fixed) | 20 per task; captions 500 characters | not configurable | files an agent has handed over for one task and not taken back; they count towards the attachment storage quota | the hand-over tool |
 | Token budget, 24 h (`budget_tokens_24h`) | none | 0: none | reported tokens of runs started in the last 24 hours | run launch |
 | Cost budget, 24 h (`budget_cost_cents_24h`) | none | 0: none | harness cost estimates, in US cents | run launch |
 | Token budget per run (`budget_tokens_per_run`) | none | 0: none | reported tokens of one run | warning only |

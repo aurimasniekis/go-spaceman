@@ -410,7 +410,7 @@ func (q *Queries) ListItemsLinkedToTask(ctx context.Context, arg ListItemsLinked
 }
 
 const listRequesterFiles = `-- name: ListRequesterFiles :many
-SELECT f.task_id, f.attachment_id, f.caption, f.handed_over_at, a.name, a.size, a.mime, a.sha256
+SELECT f.task_id, f.attachment_id, f.caption, f.handed_over_by, f.handed_over_at, a.name, a.size, a.mime, a.sha256
 FROM requester_files f JOIN attachments a ON a.id = f.attachment_id
 WHERE f.task_id IN (/*SLICE:task_ids*/?) AND a.space_id = ?2 AND f.taken_back_at IS NULL
 ORDER BY f.handed_over_at, f.attachment_id
@@ -425,6 +425,7 @@ type ListRequesterFilesRow struct {
 	TaskID       string
 	AttachmentID string
 	Caption      string
+	HandedOverBy string
 	HandedOverAt int64
 	Name         string
 	Size         int64
@@ -456,6 +457,7 @@ func (q *Queries) ListRequesterFiles(ctx context.Context, arg ListRequesterFiles
 			&i.TaskID,
 			&i.AttachmentID,
 			&i.Caption,
+			&i.HandedOverBy,
 			&i.HandedOverAt,
 			&i.Name,
 			&i.Size,

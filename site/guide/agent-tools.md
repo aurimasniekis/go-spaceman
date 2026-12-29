@@ -258,7 +258,9 @@ An outside service that files requests in the inbox sees nothing an agent upload
 linked to the task sees all of its files, also when the item is linked later; `linked_items` in the answer says how many
 there are now. A task has at most 20 handed-over files, and handing over the same file again changes nothing.
 
-Control takes a file back with **`spaceman_requester_file_take_back`**, and a person or token with `queue:write` with
+Control takes a file back with **`spaceman_requester_file_take_back`**. A person with write access takes it back with
+**Take back** on the [inbox item](/guide/inbox#files-handed-to-the-requester) or the task, and a person or token with
+`queue:write` with [`spaceman task take-back-file`](/reference/cli/task#spaceman-task-take-back-file) or
 `DELETE /api/v1/spaces/{space_id}/tasks/{task_id}/requester-files/{attachment_id}`. The requester no longer sees the file but
 keeps what was already downloaded. After that only control can hand the same file over for the task again;
 uploading the same content anew makes no difference while the file that was taken back exists. The audit log records `attachment.handed_over` and `attachment.taken_back`.

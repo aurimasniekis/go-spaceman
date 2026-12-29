@@ -53,7 +53,12 @@ starts a run: control acts on the new assignee. A run of another space is refuse
 
 A task's objective is written in the same Markdown composer as inbox items: paste, drop or attach images and files.
 They are stored as the space's attachments, listed in the task's drawer, and given to agents as
-`spaceman://attachment/<id>` references. A task created from an inbox item also references the item's attachments.
+`spaceman://attachment/<id>` references. A task created from an inbox item also references the item's attachments. Creating a task from an item needs read access to
+that item.
+
+Files agents [handed to the requester](/guide/agent-tools#files-for-the-requester) are listed separately in the drawer,
+under **Handed to the requester**, where someone with write access can take them back
+([how](/guide/inbox#files-handed-to-the-requester)).
 
 ## Policy
 

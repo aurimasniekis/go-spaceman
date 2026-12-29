@@ -900,7 +900,7 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   can't hand the same content over for that task again, as long as the attachment that was taken back exists. A replaced API
   token doesn't see the files of the old one's items. An item whose link to the task is changed or cleared, also by a status
   change that doesn't repeat the link, no longer shows them. Restoring a backup brings back hand-overs taken back since. There is no
-  event for a hand-over, and no web UI or CLI command yet.
+  event for a hand-over. The Telegram Mini App shows handed-over files but can't take them back.
 - **A requester linked to a task sees the name, size, type and hash of the files the task was created with**, not their content;
   and without `attachment:read`, a new token must upload a file again to reference it (ADR-0132).
 - **Exports exclude recordings and transcripts**, and an export is not encrypted (ADR-0045). Download recordings and

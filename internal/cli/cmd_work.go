@@ -102,6 +102,11 @@ func (a *App) taskCmd() *cobra.Command {
 				f.str("reason", "reason", "reason").text("result", "result", "result summary")
 			}}),
 		a.cmd(opts{use: "next", short: "The task the queue would start next, and why", op: "queue-next", scoped: true}),
+		a.cmd(opts{use: "take-back-file", short: "Take back a file handed to the requester of a task", op: "take-back-requester-file", scoped: true,
+			args: pos("task", "attachment"), done: "File taken back.",
+			long: "Ends the hand-over of a file (requester_files in task get and inbox get): the requester no longer sees it. The attachment stays in " +
+				"the space, what was downloaded stays downloaded, and only control can hand the same file over for the task again.",
+			example: "spaceman task take-back-file --space payments tsk_01… att_01…"}),
 	)
 }
 

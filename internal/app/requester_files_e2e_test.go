@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/aurimasniekis/go-spaceman/internal/api"
@@ -148,6 +149,31 @@ func TestRequesterFilesOverHTTP(t *testing.T) {
 	}
 	if td := get(a, base+"/tasks/"+taskA.ID); len(td.RequesterFiles) != 1 || td.RequesterFiles[0] != f || len(td.Attachments) != 0 {
 		t.Fatalf("task %+v", td)
+	}
+	// Who handed it over is the space's business: left out for the requester, there for a full read, in every view.
+	if f.HandedOverBy != "" {
+		t.Fatalf("the requester sees who handed it over: %+v", f)
+	}
+	if l := a.do("GET", base+"/tasks", nil); l.status != 200 || strings.Contains(string(l.body), "handed_over_by") {
+		t.Fatalf("task list of the requester: %d %s", l.status, l.body)
+	}
+	if l := a.do("GET", base+"/inbox", nil); l.status != 200 || strings.Contains(string(l.body), "handed_over_by") {
+		t.Fatalf("inbox list of the requester: %d %s", l.status, l.body)
+	}
+	// A status change answers with the item: a token that may link its item (queue:read) but still reads only its own
+	// inbox items gets no run ID there either.
+	linker := issue("linker", "inbox:write", "inbox:read_own", "queue:read")
+	mine := post(linker, base+"/inbox", map[string]any{"body": "from the linker"})
+	r := linker.do("POST", base+"/inbox/"+mine.ID+"/status", map[string]any{"status": "in_progress", "linked_kind": "task", "linked_id": taskA.ID},
+		"If-Match", api.ETag(mine.Version))
+	expect(t, r, 200)
+	if body := string(r.body); !strings.Contains(body, shot) || strings.Contains(body, "handed_over_by") {
+		t.Fatalf("status change of an own-scoped token: %s", body)
+	}
+	for _, path := range []string{base + "/inbox/" + itemA.ID, base + "/tasks/" + taskA.ID} {
+		if d := get(full, path); len(d.RequesterFiles) != 1 || d.RequesterFiles[0].HandedOverBy != actor.ID {
+			t.Fatalf("%s: %+v", path, d.RequesterFiles)
+		}
 	}
 	expect(t, a.do("GET", base+"/attachments/"+shot, nil), 200)
 	content := a.raw("GET", base+"/attachments/"+shot+"/content", nil)

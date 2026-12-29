@@ -21,6 +21,7 @@ Aliases: `tasks`, `queue`.
 | [`spaceman task resume`](#spaceman-task-resume) | Resume a task an incident preempted (runs again with its workers, or waits for a new worker) |
 | [`spaceman task set-policy`](#spaceman-task-set-policy) | Set the queue policy (only the flags given change) |
 | [`spaceman task set-status`](#spaceman-task-set-status) | Change a task's status |
+| [`spaceman task take-back-file`](#spaceman-task-take-back-file) | Take back a file handed to the requester of a task |
 | [`spaceman task unblock`](#spaceman-task-unblock) | Remove a blocker from a task |
 | [`spaceman task update`](#spaceman-task-update) | Edit or reassign a task (only the flags given change) |
 
@@ -269,6 +270,28 @@ API: `get-task`, `set-task-status` ([HTTP API](../api)).
 | `--reason` | string |  | reason |
 | `--result` | string |  | result summary |
 | `--result-file` | string |  | read --result from a file (- reads standard input) |
+| `--space` | string |  | space ID or slug (env SPACEMAN_SPACE) |
+
+## spaceman task take-back-file
+
+Take back a file handed to the requester of a task.
+
+Ends the hand-over of a file (requester_files in task get and inbox get): the requester no longer sees it. The attachment stays in the space, what was downloaded stays downloaded, and only control can hand the same file over for the task again.
+
+```sh
+spaceman task take-back-file <task> <attachment> [flags]
+```
+
+API: `take-back-requester-file` ([HTTP API](../api)).
+
+Example:
+
+```sh
+spaceman task take-back-file --space payments tsk_01… att_01…
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
 | `--space` | string |  | space ID or slug (env SPACEMAN_SPACE) |
 
 ## spaceman task unblock

@@ -19147,6 +19147,10 @@
             "format": "date-time",
             "type": "string"
           },
+          "handed_over_by": {
+            "description": "The run that handed it over. Left out for callers that read only what their token filed",
+            "type": "string"
+          },
           "mime": {
             "description": "Media type sniffed from the content",
             "type": "string"

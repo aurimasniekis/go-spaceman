@@ -43,6 +43,14 @@ type File struct {
 	SHA256       string    `json:"sha256"`
 	Caption      string    `json:"caption,omitempty" doc:"The agent's note on the file (plain text, untrusted)"`
 	HandedOverAt time.Time `json:"handed_over_at"`
+	HandedOverBy string    `json:"handed_over_by,omitempty" doc:"The run that handed it over. Left out for callers that read only what their token filed"`
+}
+
+// HideHandlers removes who handed the files over, for a requester's own-scoped read: run IDs are the space's business.
+func HideHandlers(files []*File) {
+	for _, f := range files {
+		f.HandedOverBy = ""
+	}
 }
 
 // ShareInput hands an attachment over for a task.
@@ -121,14 +129,14 @@ func (svc *Service) Share(ctx context.Context, actor audit.Actor, spaceID string
 			return err
 		}
 		out.LinkedItems = len(items)
-		out.File = &File{AttachmentID: a.ID, TaskID: t.ID, Name: a.Name, Size: a.Size, MIME: a.Mime, SHA256: a.Sha256, Caption: caption, HandedOverAt: tx.Now.UTC()}
+		out.File = &File{AttachmentID: a.ID, TaskID: t.ID, Name: a.Name, Size: a.Size, MIME: a.Mime, SHA256: a.Sha256, Caption: caption, HandedOverAt: tx.Now.UTC(), HandedOverBy: actor.ID}
 		old, err := tx.Q.GetRequesterFile(ctx, db.GetRequesterFileParams{TaskID: t.ID, AttachmentID: a.ID})
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 		case err != nil:
 			return err
 		case !old.TakenBackAt.Valid:
-			out.File.Caption, out.File.HandedOverAt = old.Caption, time.UnixMicro(old.HandedOverAt).UTC()
+			out.File.Caption, out.File.HandedOverAt, out.File.HandedOverBy = old.Caption, time.UnixMicro(old.HandedOverAt).UTC(), old.HandedOverBy
 			return nil
 		}
 		if in.WorkerRun != "" {
@@ -259,7 +267,7 @@ func ByTasks(ctx context.Context, q *db.Queries, spaceID string, taskIDs []strin
 	}
 	for _, r := range rows {
 		out[r.TaskID] = append(out[r.TaskID], &File{AttachmentID: r.AttachmentID, TaskID: r.TaskID, Name: r.Name, Size: r.Size, MIME: r.Mime,
-			SHA256: r.Sha256, Caption: r.Caption, HandedOverAt: time.UnixMicro(r.HandedOverAt).UTC()})
+			SHA256: r.Sha256, Caption: r.Caption, HandedOverBy: r.HandedOverBy, HandedOverAt: time.UnixMicro(r.HandedOverAt).UTC()})
 	}
 	return out, nil
 }

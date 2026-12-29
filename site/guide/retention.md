@@ -47,6 +47,12 @@ It is sent only when the space has a finished worktree that the node has not ref
 Uploads that no item ever used are still collected after a day by the hourly attachment collection, whatever the
 retention period.
 
+A file [handed to the requester](/guide/agent-tools#files-for-the-requester) of a task is in use: the hourly collection
+leaves it alone. The daily pass deletes it only when the hand-over is at least 30 days old and older than the space's
+attachment retention, the task finished before that period, no open inbox item is linked to the task and nothing else
+uses the file. A space that keeps attachments forever keeps these too. After a take-back, a file that nothing else uses
+stays for another 24 hours.
+
 ## Scratch folders of ended runs
 
 Claude Code keeps a scratch folder for each session outside the instance's folder, in

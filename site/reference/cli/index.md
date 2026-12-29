@@ -116,7 +116,6 @@ Every other operation of the API has a command. These belong to the browser's si
 | `reset-password` | public and token-less: central accepts an anonymous state-changing request only from its own web origin (cross-site protection), so the user redeems the reset token on the sign-in page; `spaceman user reset-token` issues it |
 | `set-my-telegram-link-prefs` | a Telegram link's own notification preferences: served only on the Mini App host, to that link's Mini App session (ADR-0083 amendment TG-10-4) |
 | `start-oidc` | browser redirect to the identity provider (sign-in, step-up, link or test login) |
-| `take-back-requester-file` | files handed to the requester (ADR-0132): the command comes with the web UI in the next change; until then use the API or ask control |
 | `verify-mfa` | second step of an interactive sign-in, on the session that login created |
 
 Of the raw routes outside the OpenAPI document, the live terminal stream (`GET /spaces/{space_id}/runs/{run_id}/terminal`) has no
