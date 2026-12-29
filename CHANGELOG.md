@@ -6,29 +6,40 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+## [0.1.35] - 2026-12-29
+
+This release lets agents hand files to whoever filed a request, makes the run list reach every run of a space, and fixes
+how the folders of older runs are recognised and how refused recordings and usage limits are handled. **Upgrade central
+first, then the node agents.** Central applies migrations 0102 and 0103, both forward-only: take a sealed backup first,
+because going back to v0.1.34 needs the snapshot made before the upgrade. The node agent's journal and the node protocol
+(minor 23) do not change. Read
+[Upgrade and rollback](https://github.com/aurimasniekis/go-spaceman/blob/main/site/operators/upgrade.md#version-notes-v0135)
+before you start: a narrowed token can now refer to fewer files, and automatic worktree clean-up can remove folders of
+older runs.
+
 ### Added
 
 - The run list reaches every run of a space. `GET /spaces/{space_id}/runs` returns `next_cursor` while there are older runs and takes it as `cursor`, `spaceman run list` has `--cursor` and `--all`, and a space's **Run history** has **Show older runs**. Without a cursor the answer is what it was: the newest runs and every live one.
 - Agents can hand a file (a screenshot, a report) to whoever filed the request: `spaceman_requester_file_share` hands over one attachment for a task, and the task and the inbox items linked to it list it in `requester_files`. Nothing is handed over without this step. Control, or anyone with `queue:write` through `DELETE /spaces/{space_id}/tasks/{task_id}/requester-files/{attachment_id}`, takes a file back; both are audited. A handed-over file is kept at least 30 days, whatever shorter attachment retention the space has. It is on in every space (ADR-0132). Central applies migration 0103, which is forward-only.
 - The web UI shows handed-over files on the inbox item and the task, apart from their attachments, with the caption, time and run that handed each one over; images open in the image viewer, and someone with write access can take a file back after a confirmation. `spaceman task take-back-file <task> <attachment>` does the same from the command line. `requester_files` entries carry `handed_over_by` (the run), except for callers without `queue:read` (on a task) or `inbox:read` (on an item).
-- The permission `attachment:read_own` lets a narrowed API token read only the files handed over for the inbox items it filed; every other attachment is not found. Existing narrowed tokens don't get it: issue a new token with it, which doesn't see the items of the old one.
+- The permission `attachment:read_own` lets a narrowed API token read only the files handed over for the inbox items it filed; every other attachment is not found. Existing narrowed tokens don't get it: issue a new token with it, which doesn't see the items of the old one. A service that files inbox items and wants the handed-over files needs a new token with `attachment:write` and `attachment:read_own`, which come in addition to the permissions it already has (`inbox:write`, `inbox:read_own`, `queue:read_own`). Own-only reads belong to the token that filed the item, so let the old token finish its open items.
 
 ### Changed
 
-- **Stricter check of attachment references (security-relevant, ADR-0132).** A caller without `attachment:read` can put only files it uploaded itself, with the same API token, and files handed over for the inbox items it filed in `attachment_ids` of inbox items, tasks, messages and human actions; any other ID is refused like an unknown one. Files uploaded before this release don't count as its own: upload them again. Nothing changes for callers with `attachment:read`, which every whole role includes, or for agents.
+- **Stricter check of attachment references (security-relevant, ADR-0132).** A caller without `attachment:read` can put only files it uploaded itself, with the same API token, and files handed over for the inbox items it filed in `attachment_ids` of inbox items, tasks, messages and human actions; any other ID is refused like an unknown one. In short, a narrowed token without `attachment:read` can now refer only to files it uploaded itself or may read. Files uploaded before the upgrade count as nobody's own: upload them again. Nothing changes for callers with `attachment:read`, which every whole role includes, or for agents.
 - **Stricter access check when a task is created from an inbox item (security-relevant).** `from_inbox_item` (`create-task`, `spaceman task create --from-inbox`) now needs read access to the item: `inbox:read`, or `inbox:read_own` when the same API token filed it. Otherwise the answer is the same 404 as for an unknown item and nothing is created. Every whole role includes `inbox:read`, so only narrowed tokens can notice.
 - The admin MCP's `list_runs` pages through the API, so it reaches runs older than the newest 500. It still returns 20 rows by default; the live runs older than those come on top of the first page, `limit` goes up to 500 instead of 100, and the answer no longer has `total` or `total_at_least`.
 - Central sums up the recordings it refuses for runs it has no record of (those of a purged space) in one warning per node connection, with their number and space IDs, instead of one warning for each. A refused run that exists is still warned about, now with the run and space IDs.
 
 ### Fixed
 
-- A worktree or repository folder keeps its owning run however old it is. In a space with many runs (more than 1000 for the worktree list, 500 for the Repositories page), older ones showed as made by hand. Finished worktrees of those runs now count as SpaceMan's own: where `worktree_retention_days` is set, the next daily passes can remove them, and the clean-up message counts them as finished. The node's checks before a removal are unchanged.
+- A worktree or repository folder keeps its owning run however old it is, so automatic worktree clean-up now recognises folders of older runs (at most 10 per space and pass). In a space with many runs (more than 1000 for the worktree list, 500 for the Repositories page), older ones showed as made by hand. Finished worktrees of those runs now count as SpaceMan's own: where `worktree_retention_days` is set, the next daily passes can remove them, and the clean-up message counts them as finished. The node's checks before a removal are unchanged.
 - The web UI's run history no longer stops at the newest 200 runs without saying so.
 - The node agent no longer warns that a transcript holds no usage-limit record when Claude Code writes the record shortly after its hook: it looks again after 30 seconds.
 - A usage limit hit by a resumed session is no longer stored on the run before it, when the session was resumed while the node agent still looked at that run's transcript. Central then also held the earlier run's account, which can be another one.
 - A recording central refused (while it ran on a wrong backup) is shipped again once the node connects to the right database, instead of being deleted with the run after `journal_retention` without having reached it, also when the run ended meanwhile. The node agent now keeps central's answer that it will never store a recording only for the connection, and asks about each such run once on the next one.
 - The Repositories page shows each repository's own run for a worktree folder; two repositories with a branch of the same name both showed the newer run.
-- The worktree list and the Repositories page no longer read the launch data of every run of a space to find who owns a folder: with 20,000 runs of 16 KiB launch data, a worktree list spent 1.3 s on it, now about 2 ms. Central applies migration 0102 (an index), which is forward-only.
+- The worktree list and the Repositories page no longer read the launch data of every run of a space to find who owns a folder: with 20,000 runs of 16 KiB launch data, a worktree list spent 1.3 s on it, now a few milliseconds for a handful of folders. Central applies migration 0102 (an index), which is forward-only.
 - A node agent started after a space was purged now deletes that space's old runs after `journal_retention`. Before, their journal rows and recordings stayed until the agent had connected a second time.
 - Deleting a schedule in the web UI no longer reports an error for a delete that worked, and the list refreshes.
 
@@ -3976,7 +3987,8 @@ First release candidate (pre-release; not production-ready, see docs/RELEASE_REA
 - Product contract (`docs/GOAL.md`), architectural decisions, execution plan, requirement traceability matrix and verified dependency
   contracts for herdr-core, Pulse, go-pulse-github, Porch, Hallpass, Claude Code and Codex.
 
-[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.34...HEAD
+[Unreleased]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.35...HEAD
+[0.1.35]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.34...v0.1.35
 [0.1.34]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.33...v0.1.34
 [0.1.33]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.32...v0.1.33
 [0.1.32]: https://github.com/aurimasniekis/go-spaceman/compare/v0.1.31...v0.1.32

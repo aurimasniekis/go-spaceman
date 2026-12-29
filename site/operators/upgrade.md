@@ -36,6 +36,9 @@ real herdr-core under systemd or in containers.
   `<data_dir>/journal/backups/`. Runs launched after the snapshot are not in it.
 - **Central's migrations 0097 and 0098** (rebuild the small table of relocations; a small table of what nodes report after a
   restore) are forward-only too: an older central refuses the migrated database.
+- **Central's migrations 0102 and 0103** (v0.1.35: an index on the runs of a worktree folder; the files handed to a
+  requester) are forward-only too: an older central refuses the migrated database, so going back means a restore
+  ([Rollback](#rollback)).
 - **The node journal's migration 0016** (at which lease generation the node last had each space) is forward-only: an agent
   from before it refuses a journal at 16 and does not start, so this also applies when you roll back only a node. To go back,
   stop the agent and restore the journal snapshot it wrote before the upgrade, in `<data_dir>/journal/backups/`. What the
@@ -59,6 +62,50 @@ real herdr-core under systemd or in containers.
    sudo -u spaceman spaceman -c /etc/spaceman/spaceman.yaml backup verify bkp_…
    ```
 4. Confirm that you have an offline copy of the KEK whose ID matches the one in the backup manifest.
+
+## Version notes (v0.1.35)
+
+Do or know this first:
+
+- **Take a sealed backup** ([Before upgrading](#before-upgrading)). Central applies migrations 0102 and 0103. Both are
+  forward-only: v0.1.34 refuses the migrated database, and going back to v0.1.34 needs the snapshot made before the
+  upgrade ([Going back](#going-back-to-v0-1-34)).
+- **Upgrade central first, then the node agents.** The node agent's journal and the node protocol (minor 23) do not
+  change.
+- **Automatic worktree clean-up now recognises folders of older runs (at most 10 per space and pass).** A worktree whose
+  run was older than the newest 1000 showed as made by hand and was never removed. Where
+  `limits.worktree_retention_days` is set, the daily passes after the upgrade can now remove such finished worktrees.
+  The node's checks before a removal are unchanged. To keep them all, set the limit to 0 before you upgrade.
+- **A service that files inbox items and wants the handed-over files needs a new token with `attachment:write` and
+  `attachment:read_own`** ([narrowed grants](/operators/access#narrowed-grants-and-own-item-reads)). The two come in addition to the permissions the token already has (`inbox:write`, `inbox:read_own`, `queue:read_own`). Existing narrowed
+  tokens don't get the new permission. Own-only reads belong to the token that filed the item, so the old token should
+  finish its open items: the new one does not see them.
+- **A narrowed token without `attachment:read` can now refer only to files it uploaded itself or may read.** Uploads
+  from before the upgrade count as nobody's own, so such a token has to upload a file again before it refers to it.
+  Tokens with a whole role, and agents, are not affected.
+- **Agents can hand files to the requester in every space.** There is no switch and no approval step: what an agent hands
+  over can be seen outside the space ([Files for the requester](/guide/agent-tools#files-for-the-requester)). An agent session already running during the upgrade gets the new file tools only when its session next starts.
+- **Creating a task from an inbox item** (`from_inbox_item`) now needs read access to the item. Only narrowed tokens can
+  notice.
+
+What else changes:
+
+- **Central's migrations.** 0102 adds an index on the runs of a worktree folder. 0103 adds the table of handed-over
+  files, an index on inbox items linked to tasks, and the column that records which token uploaded an attachment.
+- **Upgrade the node agents too.** The fixes for usage limits, for refused recordings and for what a purged space leaves
+  on a node need them.
+- **The admin MCP's `list_runs`** now pages through every run. `limit` goes up to 500, and the answer no longer has
+  `total` or `total_at_least`.
+- **Reload open browser tabs** after upgrading central.
+- **Coming from v0.1.33 or older,** read the [v0.1.34 notes](#version-notes-v0-1-34) as well.
+
+### Going back to v0.1.34
+
+- **Central.** v0.1.34 refuses the migrated database. Before it migrates, central writes a snapshot,
+  `<data_dir>/backups/pre-migrate-0101-0103-<UTC>.db`. Once the new version has served nodes, restore the sealed backup
+  taken before the upgrade instead of the snapshot ([Rollback](#rollback) says when each applies, and what is lost, the
+  hand-overs made since among it).
+- **Node agents.** Their journal does not change, so an agent can go back without a restore.
 
 ## Version notes (v0.1.34)
 
