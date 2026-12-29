@@ -42,8 +42,11 @@ const (
 	// turnIdleMin is less than the minute Claude Code waits before it says that it is idle: such word sooner after a
 	// prompt is about the turn before it.
 	turnIdleMin = 30 * time.Second
-	// turnIdleRetry is how long the idle hook tries to reach a node agent that restarts.
-	turnIdleRetry = 25 * time.Second
+	// turnIdleRetry is how long the idle hook tries to reach a node agent that restarts; Claude Code doesn't wait for it.
+	// It does wait for the prompt hook, so that one tries only for turnPromptRetry.
+	turnIdleRetry   = 25 * time.Second
+	turnPromptRetry = 2 * time.Second
+	turnRetryPause  = 500 * time.Millisecond
 )
 
 // turnState is what the turn hooks said about a run. It is read and written under the run's observe lock.
@@ -59,8 +62,8 @@ type turnState struct {
 	Open   bool      `json:"open,omitempty"`  // a turn runs, or ended and isn't counted yet
 	Idle   bool      `json:"idle,omitempty"`  // it waits at its prompt
 	Lost   bool      `json:"lost,omitempty"`  // it stopped, and never said that it waits
-	Prompt time.Time `json:"prompt"`
-	Stop   time.Time `json:"stop"` // since the last prompt; zero: none
+	Prompt time.Time `json:"prompt"`          // the last prompt, or the tool call that showed a turn whose prompt was missed
+	Stop   time.Time `json:"stop"`            // a stop, or what may have cut the turn off, since the last prompt; zero: none
 	// Failure is the class of the API error the turn stopped with; Background and Agents are as in harness.TurnEvent.
 	Failure    string `json:"failure,omitempty"`
 	Background bool   `json:"background,omitempty"`
@@ -158,7 +161,8 @@ func (a *Agent) turnEvent(ctx context.Context, r runRow, ev harness.TurnEvent, f
 	}
 	unlock := a.observeLock(r.RunID)
 	s, _ := a.loadTurnState(r.RunID)
-	if s.Native {
+	// A run from before the node's upgrade has the StopFailure hook only: without a turn hook nothing would end its turn.
+	if s.Native || failure != "" && s.Since.IsZero() {
 		unlock()
 		return
 	}
@@ -171,21 +175,44 @@ func (a *Agent) turnEvent(ctx context.Context, r runRow, ev harness.TurnEvent, f
 	a.turnObserve(ctx, r.RunID)
 }
 
-// turnActivity notes a tool call of a run whose turn seemed over: it goes on.
+// turnActivity notes a tool call of a run whose turn seemed over: it goes on, or another one started and its prompt hook
+// didn't reach the agent.
 func (a *Agent) turnActivity(ctx context.Context, r runRow) {
-	if r.Harness != harness.KindClaude || r.Kind == proto.KindInquiry || r.Status != "" && r.StatusKind != proto.StatusKindHooks {
+	if r.Harness != harness.KindClaude || r.Kind == proto.KindInquiry {
 		return
 	}
 	unlock := a.observeLock(r.RunID)
 	s, ok := a.loadTurnState(r.RunID)
-	ok = ok && !s.Native && !s.Idle && !s.Stop.IsZero()
+	ok = ok && !s.Native && (s.Idle || !s.Stop.IsZero())
 	if ok {
 		s.goOn()
+		s.Prompt = a.now() // late word that the turn before ended is not about this one
 		a.saveTurnState(r.RunID, s)
 	}
 	unlock()
 	if ok {
 		a.turnObserve(ctx, r.RunID)
+	}
+}
+
+// turnCut notes that something at the given time may have cut the run's turn off: an interrupt, or the keys of an operator
+// who had taken over. Claude Code runs no hook for that, so the turn counts as stopped: without a sign that it goes on, the
+// status is given up after turnLost. A turn that started later is another one.
+func (a *Agent) turnCut(ctx context.Context, runID string, at time.Time) {
+	r, err := a.j.getRun(ctx, runID)
+	if err != nil || ended(r.State) || r.Harness != harness.KindClaude || r.Kind == proto.KindInquiry {
+		return
+	}
+	unlock := a.observeLock(runID)
+	s, ok := a.loadTurnState(runID)
+	ok = ok && !s.Native && s.Open && !s.Prompt.After(at)
+	if ok {
+		s.Stop, s.Background, s.Agents = a.now(), false, false
+		a.saveTurnState(runID, s)
+	}
+	unlock()
+	if ok {
+		a.turnObserve(ctx, runID)
 	}
 }
 
@@ -197,25 +224,22 @@ func (a *Agent) turnObserve(ctx context.Context, runID string) {
 		if err != nil || ended(r.State) || r.TerminalID == "" {
 			return
 		}
-		if p, err := a.o.Runner.Get(ctx, r.TerminalID); err == nil && !a.turnNative(runID, p.Status) {
-			a.observe(ctx, r, *p, false)
+		if p, err := a.o.Runner.Get(ctx, r.TerminalID); err == nil {
+			a.observeUnless(ctx, r, *p, false, func() bool { return a.turnNative(runID, p.Status) })
 		}
 	})
 }
 
-// turnNative notes that a program reports its status itself before the hooks ever gave the run one. Nothing is to be done
-// for such a run: its status events are observed as they come, and its hooks cause no report.
+// turnNative reports whether a program reports its status itself, and notes it when st, the status a look found, is the
+// first and the hooks never gave the run one. Such a run needs no look for its hooks: its status events are observed as they
+// come, and a look may be older than the last one. The run's observe lock is held.
 func (a *Agent) turnNative(runID string, st runner.Status) bool {
-	if st.State == "" {
-		return false
-	}
-	defer a.observeLock(runID)()
 	s, ok := a.loadTurnState(runID)
-	if ok && !s.Used && !s.Native {
+	if ok && st.State != "" && !s.Used && !s.Native {
 		s.Native = true
 		a.saveTurnState(runID, s)
 	}
-	return ok && !s.Used
+	return s.Native
 }
 
 // turnStatus gives row the status and turn count of the hooks when its program reports none, and reports whether the turn
@@ -312,16 +336,17 @@ func TurnHook(ctx context.Context, in io.Reader, socket, run, event string) {
 	if !ok {
 		return
 	}
-	for until := time.Now().Add(turnIdleRetry); ; {
+	retry := map[string]time.Duration{harness.TurnPrompt: turnPromptRetry, harness.TurnIdle: turnIdleRetry}[event]
+	for until := time.Now().Add(retry); ; {
 		err := sendHook(ctx, socket, run, ToolHookTurn, ev)
 		var refused hookError
-		if err == nil || errors.As(err, &refused) || ev.Event != harness.TurnIdle || time.Now().After(until) {
+		if err == nil || errors.As(err, &refused) || !time.Now().Before(until) {
 			return
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(time.Second):
+		case <-time.After(turnRetryPause):
 		}
 	}
 }

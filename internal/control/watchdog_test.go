@@ -488,6 +488,7 @@ func newWDEnv(t *testing.T) *wdEnv {
 	e.w.limited = func(context.Context, string) {}
 	// The check of runs without a status has no limit to turn it off, so it reads the runs at each pass.
 	e.w.workers = func(context.Context, string) ([]*fleet.Run, map[string]*queue.Task, error) { return nil, nil, nil }
+	e.w.waits = func(context.Context, string, string) (workerWait, error) { return workerWait{}, nil }
 	e.w.observe = func(context.Context, string) (observation, error) {
 		o := e.o
 		c := *e.o.Control

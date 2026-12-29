@@ -934,13 +934,24 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   - SpaceMan learns that it waits about a minute after a turn ended, so notices and reminders come that much later. Nothing is
     typed into a turn, also with `notice_while_working` on.
   - A person who presses a key in the terminal after the turn ended keeps Claude Code from saying that it waits. After 5
-    minutes the run has no status, and 10 minutes later control and the operators are told, once per run. The same happens, wrongly, when another
-    Stop hook makes a turn go on for more than 5 minutes without a SpaceMan tool call; the status comes back with the
-    next one.
+    minutes the run has no status, and 10 minutes later control and the operators are told, once per run. The same happens, wrongly, when a turn
+    goes on for about 15 minutes without a SpaceMan tool call after another Stop hook kept it going, after an interrupt
+    that didn't end it, or after a takeover in which somebody typed. The status comes back with the next tool call.
+  - Claude Code fires no hook when a turn is interrupted. SpaceMan knows about its own interrupt and about keys typed in a
+    takeover: the run then has no status after 5 minutes, and people are told 10 minutes later. An Esc or Ctrl+C that reaches the
+    terminal any other way (somebody attached to it directly) leaves the run `working` until its next prompt, and nobody is told.
+  - A prompt typed in the middle of a turn fires its hook when it is typed, not when its own turn starts. The two turns count as
+    one, and a queued turn that runs for about 15 minutes without a SpaceMan tool call is told about wrongly. Nothing is typed into it.
+  - A run started without a prompt fires no turn hook until somebody types one. It has no status, gets no notices, and nobody
+    is told, because it looks like one that is still starting.
   - Without the hooks there is no status: a profile or a checkout with `disableAllHooks`, an older node agent, a run started
     before the node's upgrade. Such a run gets no notices and must call `spaceman_messages` itself. Control and the
     operators are told after 10 minutes, once per run.
-  - A turn that starts while the node agent is down is not seen until the next hook. Resumes on an older node agent still
+  - The prompt hook tries for about 2 seconds to reach the node agent, which delays the prompt by that long while the agent is
+    down. A turn that starts during a longer outage is not seen until its first SpaceMan tool call or the next hook. Until then the
+    run counts as waiting, so **a notice or reminder can be typed into that turn**, and could answer a permission dialog
+    open in it. If the agent is down for about 25 seconds from when Claude Code says that it waits, that word is lost:
+    without a `Stop` that arrived, the run stays `working` until its next prompt. Resumes on an older node agent still
     count towards the limit of resumes. Interrupting the run sends Ctrl+C instead of Esc, as for every program
     without a status.
   - A menu a person opened after the turn ended is not visible, as with a reported status.

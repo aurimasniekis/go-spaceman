@@ -49,6 +49,7 @@ func TestWatchdogTellsAboutBlindRunOnce(t *testing.T) {
 		"being stopped":         func(r *fleet.Run) { r.Desired = "stopped" },
 		"inquiry":               func(r *fleet.Run) { r.Kind = proto.KindInquiry },
 		"codex":                 func(r *fleet.Run) { r.Harness = "codex" },
+		"at a usage limit":      func(r *fleet.Run) { r.Limit = &fleet.RunLimit{Kind: proto.LimitFiveHour, Since: wdNow} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := blindRun("run_b", "worker")
@@ -85,6 +86,45 @@ func TestWatchdogBlindClockRestarts(t *testing.T) {
 	e.pass(2 * time.Minute)
 	if len(e.sent) != 1 {
 		t.Fatalf("told %d times", len(e.sent))
+	}
+}
+
+// Each blind run is told about, not only the first.
+func TestWatchdogTellsAboutEachBlindRun(t *testing.T) {
+	e := newStartEnv(t, blindRun("run_a", "worker"), blindRun("run_b", "worker"))
+	e.lim = map[string]int64{}
+	people := map[string]bool{}
+	e.w.tellPeople = func(_ context.Context, _, dedup, _, _ string) { people[dedup] = true }
+	e.pass(0)
+	e.pass(blindAfter * time.Minute)
+	if len(e.dedups) != 2 || e.dedups[0] == e.dedups[1] || len(people) != 2 {
+		t.Fatalf("control %v, people %v; want two keys each", e.dedups, people)
+	}
+}
+
+// While an operator has taken the run over nobody is told, and the clock starts again after.
+func TestWatchdogBlindRunTakenOver(t *testing.T) {
+	e := newStartEnv(t, blindRun("run_b", "worker"))
+	e.lim = map[string]int64{}
+	people := 0
+	e.w.tellPeople = func(context.Context, string, string, string, string) { people++ }
+	taken := false
+	e.w.waits = func(context.Context, string, string) (workerWait, error) { return workerWait{TakenOver: taken}, nil }
+	e.pass(0)
+	e.pass(9 * time.Minute)
+	taken = true
+	for range 5 {
+		e.pass(5 * time.Minute)
+	}
+	taken = false
+	e.pass(time.Minute)
+	e.pass(9 * time.Minute)
+	if len(e.sent) != 0 || people != 0 {
+		t.Fatalf("told: control %v, people %d", e.sent, people)
+	}
+	e.pass(time.Minute)
+	if len(e.sent) != 1 || people != 1 {
+		t.Fatalf("after the takeover: control %d, people %d", len(e.sent), people)
 	}
 }
 

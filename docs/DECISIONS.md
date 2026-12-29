@@ -11763,21 +11763,28 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      `Stop` does not: another Stop hook can make the turn go on (checked live), and a notice typed then would land in a
      running turn. At the end the status is what the program itself would report: `done`; `working` with kind
      `background` while only shells run; `error` after an API error, or `blocked` with kind `auth` when it isn't signed in
-     (both from the StopFailure hook). A prompt after a `Stop` counts the turn before it.
+     (both from the StopFailure hook, which counts only once a turn hook was seen: a run from before the node's upgrade has
+     no hook that would end its turn). A prompt after a `Stop` counts the turn before it. A SpaceMan tool call at the
+     prompt, but not the tool list, shows a turn whose prompt hook was lost: the run is `working` again. The prompt hook tries
+     for about 2 seconds to reach a node agent that restarts (Claude Code waits for it), the idle hook for 25.
   4. **No word after a stop.** When neither `idle_prompt`, a prompt nor a SpaceMan tool call follows a `Stop` within 5
      minutes, the run has no status again and point 7 applies. Not while a background agent runs or a usage limit is open:
-     Claude Code says nothing then.
+     Claude Code says nothing then. An interrupted turn fires no hook at all (checked live). So an interrupt the node
+     delivers counts as a `Stop` here, and so does the end of a takeover in which the operator typed something, unless a
+     prompt came after it.
   5. **Input.** With a status from the hooks, gated input (notices, reminders) is typed only at the prompt, **never in a
      turn, also with `notice_while_working` on**: herdr-core can't refuse it when a permission dialog is open, because it knows
      no status. An older central doesn't try either, since it queues nothing into a status kind. The takeover and dialog
-     checks come first, as before. The send itself has no `if`, and is refused when the program has begun to report.
+     checks come first, as before. All of them are made after the wait for a fast-forward of the run's memory, right before
+     the text is typed. The send itself has no `if`, and is refused when the program has begun to report.
   6. **Proof of a prompt.** A turn known from the hooks sets `runs.worked` like any `working` status. So does the first
      SpaceMan tool call that reaches central, except the tool list, which the bridge fetches when the program starts.
      That covers node agents without the hooks. A run with `worked` set resumes its conversation after a stop, a planned
      restart or a crash; one that never got its prompt starts anew.
   7. **Still blind.** A live Claude Code run that worked but has had no status for 10 minutes, with no usage limit open, is
      told about: one message to control and one to the operators, once per run (durable keys), saying what to do. A run
-     that still starts or waits at a startup dialog has not worked, so it raises nothing. The watchdog names a control in
+     that still starts or waits at a startup dialog has not worked, so it raises nothing. While an operator has taken the
+     run over nobody is told, and the 10 minutes start again after. The watchdog names a control in
      this state `no_status` instead of `busy`, and doesn't remind it.
 - **Security-relevant change:** input is typed on the word of a hook instead of herdr-core's own check. Whoever holds a run's
   token (the run itself) can claim that the run is idle; that gets SpaceMan's own notices typed into its own terminal and

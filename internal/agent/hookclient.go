@@ -61,6 +61,9 @@ func sendHook(ctx context.Context, socket, run, tool string, payload any) error 
 		return err
 	}
 	if !res.OK {
+		if res.Code == codeRestarting {
+			return errHookRestarting
+		}
 		if res.Error != "" {
 			return hookError(string(errHookRefused) + ": " + res.Error)
 		}
@@ -69,6 +72,10 @@ func sendHook(ctx context.Context, socket, run, tool string, payload any) error 
 	return nil
 }
 
+// errHookRestarting is the answer of an agent that is stopping: it did nothing with the data, and the next one may take it.
+var errHookRestarting = errors.New("the node agent is restarting")
+
+// hookError is a refusal: sending the same data again changes nothing.
 type hookError string
 
 func (e hookError) Error() string { return string(e) }

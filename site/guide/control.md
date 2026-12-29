@@ -194,7 +194,7 @@ as failed or cancelled, holds its slot until it is stopped (`worker_stop_after_h
 - **Runs without a status.** Claude Code normally tells SpaceMan whether it works or waits. Sometimes it never does; SpaceMan
   then learns it from Claude Code's hooks, about a minute after a turn ends, and types nothing in the middle of a turn. If
   a run (control or worker) that got its prompt still has no status after 10 minutes, control and the space's operators each get one
-  message, once per run. Open the run's terminal: if it waits at its prompt, type a line to wake it, or stop the run
+  message, once per run (not while somebody has taken the run over). Open the run's terminal: if it waits at its prompt, type a line to wake it, or stop the run
   and start it again. Its conversation continues, and the new run normally reports its status. Meanwhile it gets no
   message notices or reminders, and the watchdog's state for such a control says `no_status`. This check has no setting.
 

@@ -492,7 +492,7 @@ func (a *Agent) dialogCheck(ctx context.Context, runID string) {
 			return
 		}
 		a.dialogClearLocked(ctx, row)
-		if a.takenOver(runID) { // an operator took the terminal over while the screen was read
+		if a.takenOver(runID) || a.turnPrompted(runID) { // an operator took the terminal over, or a prompt came, meanwhile
 			return
 		}
 		if err := scr.Keys(ctx, row.TerminalID, res.Keys); err != nil {

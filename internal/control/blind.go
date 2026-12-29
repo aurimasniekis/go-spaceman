@@ -42,14 +42,24 @@ func (w *Watchdog) checkBlind(ctx context.Context, spaceID string) {
 		return
 	}
 	now := w.sv.clock.Now()
-	var tell []*fleet.Run
+	var tell, unseen []*fleet.Run
 	seen := map[string]bool{}
-	w.mu.Lock()
 	for _, r := range runs {
 		if !blind(r) {
 			continue
 		}
-		seen[r.ID] = true
+		wt, err := w.waits(ctx, spaceID, r.ID)
+		switch {
+		case err != nil:
+			w.sv.log.Warn("watchdog: read a run's waits", slog.String(obs.FieldRunID, r.ID), obs.Err(err))
+			seen[r.ID] = true // its clock stays; the next pass asks again
+		case !wt.TakenOver: // an operator at its terminal sees it, and is what keeps it without a status: the clock starts after
+			seen[r.ID] = true
+			unseen = append(unseen, r)
+		}
+	}
+	w.mu.Lock()
+	for _, r := range unseen {
 		m := w.unseen[r.ID]
 		if m == nil {
 			m = &blindMark{space: spaceID, since: now}

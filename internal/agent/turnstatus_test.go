@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,16 +24,36 @@ type turnEnv struct {
 	t     *testing.T
 	a     *Agent
 	f     *rt.Fake
+	r     *turnRunner
 	clk   *clock.Fake
 	space string
 	run   string
 	term  string
 }
 
+// turnRunner is the fake runner with a program that survives an interrupt, as Claude Code does, and a hook after a look.
+type turnRunner struct {
+	*rt.Fake
+	looked atomic.Pointer[func()] // called once, between reading the program and returning it
+}
+
+func (r *turnRunner) Get(ctx context.Context, id string) (*runner.Process, error) {
+	p, err := r.Fake.Get(ctx, id)
+	if f := r.looked.Swap(nil); f != nil {
+		(*f)()
+	}
+	return p, err
+}
+
+func (r *turnRunner) Interrupt(context.Context, string) (string, error) { return "sent", nil }
+
 func newTurnEnv(t *testing.T, kind string) *turnEnv {
 	t.Helper()
 	e := &turnEnv{t: t, clk: clock.NewFake(time.Now()), space: ids.New(ids.Space), run: ids.New(ids.Run)} // valid IDs, so commands pass validation
-	e.a, e.f = ccAgent(t, t.TempDir(), nil, func(o *Options) { o.Clock = e.clk })
+	e.a, e.f = ccAgent(t, t.TempDir(), nil, func(o *Options) {
+		e.r = &turnRunner{Fake: o.Runner.(*rt.Fake)}
+		o.Clock, o.Runner = e.clk, e.r
+	})
 	e.a.leases[e.space] = leaseRow{SpaceID: e.space, Generation: 1, ExpiresAt: time.Now().Add(24 * time.Hour), Workdir: "cc"}
 	e.a.launch(context.Background(), proto.Command{CommandID: ids.New(ids.Command), Kind: proto.CmdLaunch, SpaceID: e.space, RunID: e.run, Generation: 1},
 		proto.LaunchPayload{Harness: harness.KindClaude, Kind: kind, Role: "implementor", InstanceID: "ins_cc", Prompt: "hello"})
@@ -345,7 +366,7 @@ func TestTurnHookOverBridge(t *testing.T) {
 	TurnHook(ctx, strings.NewReader("{}"), missing, runID, harness.TurnPrompt)
 	TurnHook(ctx, strings.NewReader("{}"), missing, runID, harness.TurnStop)
 	TurnHook(ctx, nil, socket, runID, harness.TurnStop)
-	if d := time.Since(start); d > 2*hookSendTimeout {
+	if d := time.Since(start); d > turnPromptRetry+3*hookSendTimeout {
 		t.Fatalf("hooks without an agent took %v", d)
 	}
 }
@@ -354,5 +375,242 @@ func TestTurnHookOverBridge(t *testing.T) {
 func TestTurnHookRefusedForInquiry(t *testing.T) {
 	if inquiryMayCall(ToolHookTurn) {
 		t.Fatal("an inquiry run may send turn hooks")
+	}
+}
+
+// command sends the run a command without a payload.
+func (e *turnEnv) command(kind string) {
+	id := ids.New(ids.Command)
+	e.a.command(context.Background(), proto.Command{CommandID: id, IdempotencyKey: kind + ":" + id, Kind: kind, SpaceID: e.space, RunID: e.run, Generation: 1})
+}
+
+// tool is a call over the bridge with the run's token.
+func (e *turnEnv) tool(name string) runRow {
+	e.t.Helper()
+	if err := e.a.rememberRunToken(context.Background(), e.run, "tok"); err != nil {
+		e.t.Fatal(err)
+	}
+	e.a.bridgeCall(context.Background(), bridgeRequest{Run: e.run, Token: "tok", Tool: name})
+	return e.look()
+}
+
+// idle brings the run to its prompt after its first turn.
+func (e *turnEnv) idle() {
+	e.t.Helper()
+	e.event(0, harness.TurnPrompt)
+	e.event(time.Minute, harness.TurnStop)
+	e.want(e.event(time.Minute, harness.TurnIdle), "done", "", 1)
+}
+
+// Input that waits for a fast-forward of the run's memory is checked after the wait: what began meanwhile refuses it.
+func TestInputIsCheckedAfterTheMemoryGate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		meanwhile func(*turnEnv)
+		typed     bool
+	}{
+		"nothing": {func(*turnEnv) {}, true},
+		"a turn":  {func(e *turnEnv) { e.event(time.Second, harness.TurnPrompt) }, false},
+		"a dialog": {func(e *turnEnv) {
+			e.a.dlg.mu.Lock()
+			e.a.dlg.watchLocked(e.run).blocked = &proto.RunDialog{ID: "dlg_1", RunID: e.run}
+			e.a.dlg.mu.Unlock()
+		}, false},
+		"a takeover": {func(e *turnEnv) {
+			e.a.mu.Lock()
+			e.a.takeovers[e.run] = &takeover{runID: e.run, cancel: func() {}}
+			e.a.mu.Unlock()
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTurnEnv(t, "worker")
+			e.idle()
+			gate := e.a.mem.inputGate("ins_cc")
+			gate.Lock()
+			typed := make(chan bool, 1)
+			go func() { typed <- e.input(false) }()
+			select {
+			case <-typed:
+				t.Error("the input didn't wait for the gate")
+			case <-time.After(200 * time.Millisecond):
+			}
+			tc.meanwhile(e)
+			gate.Unlock()
+			if got := <-typed; got != tc.typed {
+				t.Fatalf("typed %v, want %v", got, tc.typed)
+			}
+		})
+	}
+}
+
+// A turn whose prompt hook was lost shows in the run's tool calls, also those the node serves itself; the tool list, which
+// the bridge fetches, shows nothing.
+func TestToolCallEndsIdle(t *testing.T) {
+	for _, tool := range []string{"spaceman_messages", "whoami"} {
+		t.Run(tool, func(t *testing.T) {
+			e := newTurnEnv(t, "worker")
+			e.idle()
+			e.want(e.tool(proto.ToolCatalog), "done", "", 1)
+			e.clk.Advance(time.Hour)
+			e.want(e.tool(tool), "working", proto.StatusKindHooks, 1)
+			if e.input(true) || e.input(false) {
+				t.Fatal("typed into a turn")
+			}
+			// The idle hook of the turn before, delivered late.
+			e.want(e.event(time.Second, harness.TurnIdle), "working", proto.StatusKindHooks, 1)
+			e.event(time.Minute, harness.TurnStop)
+			e.want(e.event(time.Minute, harness.TurnIdle), "done", "", 2)
+		})
+	}
+}
+
+// Claude Code runs no hook when a turn is interrupted: the run has no status after a while, so it is told about, unless
+// something shows that the turn goes on.
+func TestInterruptedTurnIsGivenUp(t *testing.T) {
+	e := newTurnEnv(t, "control")
+	e.event(0, harness.TurnPrompt)
+	e.clk.Advance(time.Hour)
+	e.want(e.look(), "working", proto.StatusKindHooks, 0)
+	e.command(proto.CmdInterrupt)
+	e.want(e.look(), "working", proto.StatusKindHooks, 0)
+	e.clk.Advance(turnLost)
+	e.want(e.look(), "", "", 1)
+	e.want(e.tool("spaceman_messages"), "working", proto.StatusKindHooks, 0)
+	e.event(time.Minute, harness.TurnStop)
+	e.want(e.event(time.Minute, harness.TurnIdle), "done", "", 1)
+	e.command(proto.CmdInterrupt) // at its prompt there is no turn to give up
+	e.clk.Advance(turnLost)
+	e.want(e.look(), "done", "", 1)
+	// A turn that started after the interrupt is another one.
+	at := e.clk.Now()
+	e.event(time.Second, harness.TurnPrompt)
+	e.a.turnCut(context.Background(), e.run, at)
+	e.clk.Advance(time.Hour)
+	e.want(e.look(), "working", proto.StatusKindHooks, 1)
+}
+
+// The keys of an operator who had taken over may have interrupted the turn, unless a prompt came after them.
+func TestTurnAfterTakeover(t *testing.T) {
+	for name, tc := range map[string]struct {
+		keys   string
+		prompt bool
+		status string
+	}{
+		"Esc":              {"\x1b", false, ""},
+		"nothing typed":    {"", false, "working"},
+		"a prompt at last": {"go on\r", true, "working"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTurnEnv(t, "control")
+			e.event(0, harness.TurnPrompt)
+			e.clk.Advance(time.Hour)
+			e.look()
+			e.a.applyTakeovers(context.Background(), proto.TakeoverState{Takeovers: []proto.Takeover{{TakeoverID: "tko_1", SpaceID: e.space, RunID: e.run, Generation: 1}}})
+			waitFor(t, "taken over", func() bool { return e.f.TakeoverAttached(e.term) == 1 })
+			if tc.keys != "" {
+				waitFor(t, "keys typed", func() bool {
+					e.a.takeoverInput(proto.TakeoverInput{TakeoverID: "tko_1", RunID: e.run, Data: []byte(tc.keys)})
+					return len(e.f.Typed(e.term)) > 0
+				})
+			}
+			if tc.prompt {
+				e.event(time.Second, harness.TurnPrompt)
+			}
+			e.clk.Advance(time.Minute)
+			e.a.applyTakeovers(context.Background(), proto.TakeoverState{})
+			if tc.status == "" {
+				waitFor(t, "the turn is in doubt", func() bool {
+					defer e.a.observeLock(e.run)()
+					s, _ := e.a.loadTurnState(e.run)
+					return !s.Stop.IsZero()
+				})
+			} else {
+				time.Sleep(100 * time.Millisecond)
+			}
+			e.want(e.look(), "working", proto.StatusKindHooks, 0)
+			e.clk.Advance(turnLost)
+			if r := e.look(); r.Status != tc.status {
+				t.Fatalf("status %q, want %q", r.Status, tc.status)
+			}
+		})
+	}
+}
+
+// A look that read the program before it reported its first status doesn't overwrite that status.
+func TestStaleLookKeepsReportedStatus(t *testing.T) {
+	e := newTurnEnv(t, "worker")
+	e.event(0, harness.TurnPrompt)
+	e.a.bg.Wait()
+	reported := func() { e.report(runner.Status{State: "working", App: "claude-code"}) }
+	e.r.looked.Store(&reported)
+	e.a.turnObserve(context.Background(), e.run)
+	e.a.bg.Wait()
+	if e.r.looked.Load() != nil {
+		t.Fatal("no look")
+	}
+	e.want(getRun(t, e.a, e.run), "working", "", 0)
+}
+
+// The hooks of a program that reports its status cause no look of their own: its status events are observed as they come.
+func TestHooksOfReportingRunCauseNoLook(t *testing.T) {
+	e := newTurnEnv(t, "worker")
+	e.event(0, harness.TurnPrompt)
+	e.a.bg.Wait()
+	e.f.SetStatusReport(e.term, runner.Status{State: "working", App: "claude-code"})
+	e.a.turnEvent(context.Background(), getRun(t, e.a, e.run), harness.TurnEvent{Event: harness.TurnStop}, "")
+	e.a.bg.Wait()
+	e.want(getRun(t, e.a, e.run), "", "", 0)
+	if s, _ := e.a.loadTurnState(e.run); !s.Native {
+		t.Fatal("the program's own status was not noted")
+	}
+}
+
+// At an open usage limit Claude Code may wait for the reset without a word: the turn is not given up.
+func TestStopAtUsageLimitIsNotGivenUp(t *testing.T) {
+	e := newTurnEnv(t, "worker")
+	e.event(0, harness.TurnPrompt)
+	now := e.clk.Now()
+	if err := e.a.j.setRunLimit(context.Background(), e.run, runLimit{Kind: proto.LimitFiveHour, Since: &now}); err != nil {
+		t.Fatal(err)
+	}
+	e.event(time.Minute, harness.TurnStop)
+	e.clk.Advance(time.Hour)
+	e.want(e.look(), "working", proto.StatusKindHooks, 0)
+}
+
+// A run from before the node's upgrade has the StopFailure hook only, which gives it no status.
+func TestStopFailureAloneGivesNoStatus(t *testing.T) {
+	e := newTurnEnv(t, "worker")
+	e.a.stopFailureIntake(context.Background(), bridgeRequest{Run: e.run, Args: json.RawMessage(`{"error":"server_error"}`)})
+	e.tool("spaceman_messages")
+	e.clk.Advance(24 * time.Hour)
+	e.want(e.look(), "", "", 0)
+}
+
+// The idle hook and, shortly, the prompt hook try again while the agent restarts; a refusal is final.
+func TestTurnHookRetries(t *testing.T) {
+	refused := bridgeResponse{Error: "unauthenticated run"}
+	for _, tc := range []struct {
+		name, event string
+		answers     []*bridgeResponse // nil: the connection is lost; then OK
+		want        int
+	}{
+		{"idle", harness.TurnIdle, []*bridgeResponse{&restartingResponse, nil}, 3},
+		{"prompt", harness.TurnPrompt, []*bridgeResponse{&restartingResponse}, 2},
+		{"stop", harness.TurnStop, []*bridgeResponse{&restartingResponse}, 1},
+		{"idle, refused", harness.TurnIdle, []*bridgeResponse{&refused}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			socket := shortSocket(t)
+			got := scriptedAgent(t, socket, func(n int) *bridgeResponse {
+				if n < len(tc.answers) {
+					return tc.answers[n]
+				}
+				return &bridgeResponse{OK: true}
+			})
+			TurnHook(context.Background(), strings.NewReader(`{"notification_type":"idle_prompt"}`), socket, "run_1", tc.event)
+			if len(got) != tc.want {
+				t.Fatalf("%d calls, want %d", len(got), tc.want)
+			}
+		})
 	}
 }

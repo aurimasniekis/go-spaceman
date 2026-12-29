@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
@@ -22,6 +23,7 @@ type takeover struct {
 	ready  chan struct{} // closed once the attach succeeded or failed
 	stream runner.Stream
 	cancel context.CancelFunc
+	typed  time.Time // when the holder last typed (guarded by Agent.mu)
 }
 
 // takenOver reports whether a run's terminal is taken over (automated input is refused).
@@ -103,6 +105,14 @@ func (a *Agent) startTakeover(ctx context.Context, w proto.Takeover) {
 		t.stream = st
 		close(t.ready)
 		defer func() { _ = st.Close() }()
+		defer func() {
+			a.mu.Lock()
+			typed := t.typed
+			a.mu.Unlock()
+			if !typed.IsZero() {
+				a.turnCut(context.WithoutCancel(tctx), t.runID, typed) // one of the keys may have interrupted the turn
+			}
+		}()
 		go func() {
 			<-tctx.Done()
 			_ = st.Close()
@@ -158,6 +168,9 @@ func (a *Agent) takeoverInput(in proto.TakeoverInput) {
 	if t.stream == nil {
 		return
 	}
+	a.mu.Lock()
+	t.typed = a.now()
+	a.mu.Unlock()
 	if err := t.stream.Write(in.Data); err != nil && !errors.Is(err, context.Canceled) {
 		a.log.Warn("takeover input not delivered", slog.String(obs.FieldRunID, in.RunID), obs.Err(err)) // never the bytes
 	}

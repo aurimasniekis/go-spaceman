@@ -1416,7 +1416,9 @@ a later answer (2.1.317).
 | another Stop hook blocks the stop once | `Stop`, 12 s more of the turn, `Stop` (`stop_hook_active: true`), and only then `idle_prompt` |
 | a background shell still runs | `Stop` with `background_tasks: [{type: "shell", …}]`, then `idle_prompt` |
 | that shell ends and Claude Code starts a turn by itself | `UserPromptSubmit`, `Stop`, `idle_prompt` |
-| text typed in the middle of a turn | `UserPromptSubmit` when it is typed |
+| text typed in the middle of a turn | `UserPromptSubmit` when it is typed, none when its own turn starts |
+| Esc or Ctrl+C in the middle of a turn | none in the 30 s after it |
+| started without a prompt | `SessionStart` only, no `idle_prompt` |
 | every request fails with 400 | `StopFailure` (`error: unknown`), then `idle_prompt` |
 | Esc pressed after the turn ended | no `idle_prompt` |
 
