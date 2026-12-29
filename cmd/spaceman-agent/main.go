@@ -349,6 +349,20 @@ func hookCmd() *cobra.Command {
 	stop.Flags().StringVar(&run, "run", "", "run ID")
 	stop.Flags().StringVar(&socket, "socket", "", "agent bridge socket")
 	cmd.AddCommand(stop)
+	var turnRun, turnSocket, event string
+	turn := &cobra.Command{
+		Use:   "turn --event EVENT --run RUN --socket SOCKET",
+		Short: "Claude Code turn hooks: tell the node agent that a turn started or ended (ADR-0133)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			agent.TurnHook(cmd.Context(), cmd.InOrStdin(), turnSocket, turnRun, event)
+			return nil
+		},
+	}
+	turn.Flags().StringVar(&event, "event", "", "prompt, stop or idle")
+	turn.Flags().StringVar(&turnRun, "run", "", "run ID")
+	turn.Flags().StringVar(&turnSocket, "socket", "", "agent bridge socket")
+	cmd.AddCommand(turn)
 	return cmd
 }
 

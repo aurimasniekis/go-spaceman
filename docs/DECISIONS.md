@@ -2432,6 +2432,7 @@
 
 ### ADR-0056 — Control starts for waiting work and stops when idle
 - **Status:** Accepted, 2026-11-04 (operator decision: on by default; stop after an idle timeout).
+- **Amended by ADR-0133 (2026-12-29):** a tool call or a turn known from the hooks also shows that a control worked.
 - **Context:** Control only woke if a control run was already live. An operator had to launch control by hand, and an
   idle control kept its harness session running for as long as nobody stopped it. Events still became durable
   notifications to control (SM-CTRL-002), but they waited until someone started it.
@@ -7933,6 +7934,7 @@
   `get-space-watchdog`, `spaceman space watchdog` and a badge on the control row): the settings are three new space
   limits, and watchdog state is kept in central's memory. Extends ADR-0056 (control auto-start and idle stop) and SM-COMM-003
   (terminal notices).
+- **Amended by ADR-0133 (2026-12-29):** a control without a status is `no_status`, not `busy`, and is told about.
 - **Context:** in a space with several workers, four workers finished and sent their results. Their messages and the
   "task moved to review" notifications sat unacknowledged for about 90 minutes, and one worker launch had failed.
   Control was alive and idle and never picked them up. Only the harness's own reminder, or the operator, woke it.
@@ -8186,6 +8188,7 @@
 - **Status:** Accepted, 2026-11-19 (bug fix for v0.1.12). Extends SM-COMM-003 and ADR-0052 (a `done` program is sent to
   ungated). No migration and no new API operation; the node reports a new value of the existing `status_kind`, which
   an older central stores like any other kind.
+- **Amended by ADR-0133 (2026-12-29):** a run that reports no status takes notices once its hooks say that it waits.
 - **Context:** messages and task-review notifications to control waited for up to 45 minutes while control sat at its
   prompt. They became available only when control called `spaceman_messages` on its own; a later "run ended"
   notification was typed within seconds. Control's run reported `working` the whole time, with only background
@@ -8283,6 +8286,7 @@
 - **Status:** Accepted, 2026-11-19 (v0.1.12). **Security-relevant change:** it narrows SM-RUN-002 ("never screen-text
   heuristics for agent status") and lets the node type keys into a program on its own. Protocol minor 15 (`run.dialog`),
   migration 0068 (`run_dialogs`). Builds on ADR-0021 (the `.claude.json` seed) and ADR-0046 (takeover).
+- **Amended by ADR-0133 (2026-12-29):** a prompt known from the hooks also withholds answers to startup dialogs.
 - **Context:** a new Claude Code prompt ("Code Mode (experimental)", seen on 2.1.328) stopped every new run at turn 0,
   waiting for an answer nobody gave. The run looked idle: its status comes from the program's own OSC 7501 report and
   hooks, and Claude Code reports no status at all before its main screen (verified on 2.1.328 in an isolated core: theme
@@ -9206,6 +9210,7 @@
   the middle of a turn, which SM-COMM-003, ADR-0052 and ADR-0100 kept idle-gated, and it carries an accepted risk
   (below). Amends SM-COMM-003, ADR-0100 (the gate) and ADR-0099 decision 4 (the busy guard). New space limit
   `notice_while_working`; protocol: an optional `working` field on `run.input` (a node without it keeps idle gating).
+- **Amended by ADR-0133 (2026-12-29):** nothing is typed into a turn known only from the hooks.
 - **Context:** notices were typed only into a program at its prompt (`idle`, `done`, or `working` with kind
   `background`). A run busy with a background agent, subagent, fork or workflow, or genuinely mid-turn, got no notice
   until the work ended; so did any Claude Code whose background wording changed; and the control watchdog counted
@@ -11729,3 +11734,58 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   - **Stricter access check (security-relevant change):** `create-task` with `from_inbox_item` needs read access to the item:
     `inbox:read`, or `inbox:read_own` for one the same token filed. Otherwise the answer is the 404 of an unknown item and
     nothing is created.
+
+### ADR-0133 — A Claude Code run that reports no status gets it from its turn hooks; a tool call proves that a run got its prompt; a run that stays without a status is told about (security-relevant change)
+- **Status:** accepted (2026-12-29). Amends ADR-0099 (a control without a status is its own guard), ADR-0100 and ADR-0110
+  (what takes a notice), ADR-0056 and ADR-0098 (what shows that a conversation exists), ADR-0102 (when the dialog watch may
+  answer or clear) and SM-RUN-002 (a second status source).
+- **Context:** Claude Code asks the terminal `OSC 7501 ; ?` once, at its start, and waits 2 seconds. When the answer is handled
+  later than that (a busy node, a slow start), it never reports a status for the life of the process; seen live with 2.1.358
+  and reproduced (`docs/contracts/harnesses.md`, "Turn hooks"). Nothing noticed. A control finished several turns while
+  central had no status and turn 0 for hours; messages waited 30 to 100 minutes. What depends on the status:
+  - *Central:* message notices, the watchdog's reminders (it called the control busy), the hand-back, finished-worker and
+    auto-stop checks, control's stop when idle, the idle points of a planned restart, a node drain and an account switch, a
+    switch's proof at the first turn, retries after an API error. `runs.worked` stayed 0, so a control's next start was a new
+    conversation, an interrupted run had none to resume, and resumes that never showed a turn used up the chain's limit.
+  - *Node:* the transcript scan for a usage limit at the end of a turn and its polling while one is open, memory
+    checkpoints and the fast-forward of idle checkouts, the usage report at the end of a turn, clearing a flagged
+    dialog, withholding answers to look-alikes of startup dialogs, dropping the failure class at a new turn.
+- **Decision:**
+  1. **Second source.** The node adds three hooks to every Claude Code run but an inquiry run, after the profile's own:
+     `UserPromptSubmit`, `Stop` and `Notification` with the matcher `idle_prompt`. Each runs `spaceman-agent hook turn`, which
+     tells the node agent over the bridge socket, with the run's token, which of the three it is and whether background
+     tasks run. No prompt, reply or command text leaves the hook. It prints nothing and always exits 0, so it can neither
+     add to the prompt nor block a prompt or a stop. SpaceMan still never reads a status from the screen.
+  2. **Only while the program reports nothing.** The hooks count once 10 seconds have passed since the first of them
+     without an OSC 7501 status (at once when the program has ended). From the first OSC 7501 status on, that source alone
+     counts for the rest of the run. The turn counter then goes on from the hooks' count, so no turn counts twice.
+  3. **What they mean.** A prompt starts a turn: `working`, with the new status kind `hooks`. Only `idle_prompt` ends it. A
+     `Stop` does not: another Stop hook can make the turn go on (checked live), and a notice typed then would land in a
+     running turn. At the end the status is what the program itself would report: `done`; `working` with kind
+     `background` while only shells run; `error` after an API error, or `blocked` with kind `auth` when it isn't signed in
+     (both from the StopFailure hook). A prompt after a `Stop` counts the turn before it.
+  4. **No word after a stop.** When neither `idle_prompt`, a prompt nor a SpaceMan tool call follows a `Stop` within 5
+     minutes, the run has no status again and point 7 applies. Not while a background agent runs or a usage limit is open:
+     Claude Code says nothing then.
+  5. **Input.** With a status from the hooks, gated input (notices, reminders) is typed only at the prompt, **never in a
+     turn, also with `notice_while_working` on**: herdr-core can't refuse it when a permission dialog is open, because it knows
+     no status. An older central doesn't try either, since it queues nothing into a status kind. The takeover and dialog
+     checks come first, as before. The send itself has no `if`, and is refused when the program has begun to report.
+  6. **Proof of a prompt.** A turn known from the hooks sets `runs.worked` like any `working` status. So does the first
+     SpaceMan tool call that reaches central, except the tool list, which the bridge fetches when the program starts.
+     That covers node agents without the hooks. A run with `worked` set resumes its conversation after a stop, a planned
+     restart or a crash; one that never got its prompt starts anew.
+  7. **Still blind.** A live Claude Code run that worked but has had no status for 10 minutes, with no usage limit open, is
+     told about: one message to control and one to the operators, once per run (durable keys), saying what to do. A run
+     that still starts or waits at a startup dialog has not worked, so it raises nothing. The watchdog names a control in
+     this state `no_status` instead of `busy`, and doesn't remind it.
+- **Security-relevant change:** input is typed on the word of a hook instead of herdr-core's own check. Whoever holds a run's
+  token (the run itself) can claim that the run is idle; that gets SpaceMan's own notices typed into its own terminal and
+  nothing else. No permission changes, and inquiry runs keep their lock: no new hook, and the call is refused for them.
+- **Compatibility:** no migration and no new protocol minor. A new node with an older central: the status, turns and `worked`
+  arrive in ordinary reports. An older node with a new central: no status as before, but tool calls set `worked` and the
+  run is told about. Runs started before the node's upgrade have no hooks.
+- **Residual limits:** `docs/LIMITATIONS.md`, "Messaging".
+- **Rejected:** taking `Stop` for idle (above); answering the terminal query faster or again (it is herdr-core's, and Claude
+  Code asks once); restarting such a run by itself (it would cut off a working turn); reading the screen (SM-RUN-002);
+  typing into a turn known from the hooks (nothing would check for an open permission dialog).

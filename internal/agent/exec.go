@@ -233,8 +233,17 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 			refuse(proto.RefusedUnread)
 			return
 		}
+		gate := inputGate(p)
+		if byHooks, takes := a.turnInput(r); byHooks && !p.Force {
+			// The core knows no status to check, so the hooks decide, and only a run at its prompt takes input (ADR-0133).
+			if !takes {
+				refuse(proto.RefusedBusy)
+				return
+			}
+			gate = runner.GateUnreported
+		}
 		// Under the instance's input gate: a fast-forward of its memory checkout (ADR-0094) finishes first.
-		if err := a.mem.deliverInput(r, func() error { return a.o.Runner.Send(ctx, r.TerminalID, p.Text, inputGate(p)) }); err != nil {
+		if err := a.mem.deliverInput(r, func() error { return a.o.Runner.Send(ctx, r.TerminalID, p.Text, gate) }); err != nil {
 			reason := proto.RefusedSendFailed
 			switch {
 			case errors.Is(err, runner.ErrBusy):
@@ -1088,6 +1097,7 @@ func (a *Agent) observe(ctx context.Context, row runRow, p runner.Process, adopt
 		unlockObs()
 		return
 	}
+	turnStopped := a.turnStatus(ctx, &row, prev, p)
 	if row.SessionID == "" {
 		row.SessionID = cmp.Or(prev.SessionID, session) // a concurrent observe may have found it first
 	}
@@ -1100,7 +1110,7 @@ func (a *Agent) observe(ctx context.Context, row runRow, p runner.Process, adopt
 	_ = a.j.updateRun(ctx, row)
 	unlockObs()
 	if row.Status == "working" {
-		a.failureEnded(row.RunID, prev.Status != "working")
+		a.failureEnded(row.RunID, prev.Status != "working" && !turnStopped)
 	}
 	a.dialogObserved(ctx, prev, row)
 	if ended(row.State) && !ended(prev.State) && row.Harness == harness.KindClaude {

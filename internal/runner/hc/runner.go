@@ -243,6 +243,17 @@ func (r *Runner) Send(ctx context.Context, id, text string, gate runner.Gate) er
 	if gate == runner.GateNone {
 		return mapErr(r.call(ctx, "terminal.send", params, nil))
 	}
+	if gate == runner.GateUnreported {
+		// The core has no status to check: `if` would refuse the program.
+		p, err := r.Get(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !p.Status.Accepts(gate) {
+			return fmt.Errorf("%w: it reports a status", runner.ErrBusy)
+		}
+		return mapErr(r.call(ctx, "terminal.send", params, nil))
+	}
 	params["if"] = "idle"
 	err := r.call(ctx, "terminal.send", params, nil)
 	if kind(err) != "status_mismatch" {

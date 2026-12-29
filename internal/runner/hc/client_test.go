@@ -411,3 +411,50 @@ func TestSendIdleGateFallback(t *testing.T) {
 		})
 	}
 }
+
+// GateUnreported (ADR-0133) types without herdr-core's own gate, and only into a program that reports no status.
+func TestSendUnreportedGate(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status map[string]any
+		typed  bool
+	}{
+		{"no status", nil, true},
+		{"idle", map[string]any{"state": "idle", "app": "claude-code"}, false},
+		{"blocked", map[string]any{"state": "blocked", "app": "claude-code", "kind": "permission"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sends := make(chan map[string]any, 4)
+			_, sock := startFake(t, func(_ *fakeCore, w io.Writer, req map[string]any) {
+				switch req["method"] {
+				case "terminal.get":
+					reply(w, req["id"], map[string]any{"address": "t3", "state": "live", "created_ms": 1, "status": tc.status})
+				case "terminal.send":
+					p, _ := req["params"].(map[string]any)
+					sends <- p
+					reply(w, req["id"], map[string]any{"turn": 0})
+				}
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			c, err := Dial(ctx, sock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			err = New(c).Send(ctx, "t3", "notice", runner.GateUnreported)
+			if !tc.typed {
+				if !errors.Is(err, runner.ErrBusy) || len(sends) != 0 {
+					t.Fatalf("send = %v, %d sent; want busy and none", err, len(sends))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p := <-sends; p["if"] != nil || p["text"] != "notice" {
+				t.Fatalf("sent %v", p)
+			}
+		})
+	}
+}

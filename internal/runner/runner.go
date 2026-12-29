@@ -93,6 +93,9 @@ const (
 	GateIdle
 	// GateQueued also types while a Claude Code program works with no kind (Status.TakesQueuedNotice, ADR-0110).
 	GateQueued
+	// GateUnreported types only while the program has reported no status at all. The caller knows from somewhere else that
+	// the program waits at its prompt (Claude Code's hooks, ADR-0133).
+	GateUnreported
 )
 
 // Accepts reports whether input gated by g may be typed for a program with this status. It is the one predicate of the
@@ -103,6 +106,8 @@ func (s Status) Accepts(g Gate) bool {
 		return s.State != "blocked"
 	case GateQueued:
 		return s.TakesNotice() || s.TakesQueuedNotice()
+	case GateUnreported:
+		return s.State == ""
 	}
 	return s.TakesNotice()
 }

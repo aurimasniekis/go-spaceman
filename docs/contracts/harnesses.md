@@ -161,7 +161,7 @@ for this inspection. Real-run evidence is recorded in `docs/TRACEABILITY.md` onc
   `message.model` and `message.usage` (`input_tokens`, `output_tokens`, `cache_creation_input_tokens`,
   `cache_read_input_tokens`); records of one request repeat while it streams (same `message.id`). A `cost-state` record
   carries `totalCostUSD`, `hasUnknownModelCost` and per-model `modelUsage`. Codex's equivalents are not verified.
-- **Status:** native OSC 7501 reporting (see herdr-core.md).
+- **Status:** native OSC 7501 reporting (see herdr-core.md); turn hooks when the program reports none ("Turn hooks" below).
   - **Background tasks after a turn (read from the 2.1.328 binary, 2026-11-19; consistent with a live control that
     reported `working` at its prompt for most of an hour while only background shells ran; the per-task records were
     seen live on a run):** when a turn has completed while background shells or monitors (`local_bash` tasks) the
@@ -1399,6 +1399,36 @@ Isolated core, interactive session, a local fake Messages API that answered with
 - The StopFailure hook was not part of this check (K-18).
 → ADR-0128.
 
+## Turn hooks, and the status question answered late (2.1.358, live, 2026-12-29)
+
+Interactive sessions under a bare pseudo-terminal, a scripted local Messages API, no model and no credentials. By hand; no
+test covers it. Where noted, read from the 2.1.317 program instead.
+
+**The question.** Claude Code writes `OSC 7501 ; ?` once at its start. Answered at once, it reports `idle`, `working` and
+`error`. Answered 3 seconds late, it reports nothing for the rest of the process, whatever happens. The program waits 2,000 ms and ignores
+a later answer (2.1.317).
+
+**The hooks**, in a session whose question was never answered:
+
+| Case | Hooks, in order |
+|---|---|
+| a turn, also from the prompt on the command line | `UserPromptSubmit`, `Stop`, then `Notification` with `notification_type: idle_prompt` |
+| another Stop hook blocks the stop once | `Stop`, 12 s more of the turn, `Stop` (`stop_hook_active: true`), and only then `idle_prompt` |
+| a background shell still runs | `Stop` with `background_tasks: [{type: "shell", …}]`, then `idle_prompt` |
+| that shell ends and Claude Code starts a turn by itself | `UserPromptSubmit`, `Stop`, `idle_prompt` |
+| text typed in the middle of a turn | `UserPromptSubmit` when it is typed |
+| every request fails with 400 | `StopFailure` (`error: unknown`), then `idle_prompt` |
+| Esc pressed after the turn ended | no `idle_prompt` |
+
+- **`Stop` is not the end of the turn; `idle_prompt` is.** It comes 60 s after the turn ended (`messageIdleNotifThresholdMs` in
+  `.claude.json`; the checks used 5 s), once per turn.
+- It does not come while a reply loads, a dialog or menu is open, a background agent runs, a scheduled wake-up is pending or the
+  session waits for a usage limit to reset, nor after a person touched the terminal (2.1.317).
+- The documentation says that a `UserPromptSubmit` hook's output is added to the prompt and that exit code 2 blocks the prompt, or
+  the stop. SpaceMan's command prints nothing and always exits 0.
+- `disableAllHooks` turns these off like every other hook.
+→ ADR-0133.
+
 ## Startup dialogs (2.1.328, live, no credentials, 2026-11-19)
 
 Seen in an isolated herdr-core (herdr-core.md S-8) and kept as fixtures in `internal/dialog/testdata`; the registry of
@@ -1421,6 +1451,7 @@ ADR-0102 matches on the stable lines quoted here.
 | Resume | yes (`--resume <id>`) | yes (`resume <id>`) |
 | MCP config injection | yes (`--mcp-config`, strict) | yes (`-c mcp_servers.*`) |
 | Program status via OSC 7501 | yes (verified live) | emitter present (to verify live) |
+| Turn hooks when it reports no status | yes (hooks verified live, SpaceMan's use simulated) | no |
 | Safe input via hc `terminal.send if:idle` | yes (hc-level) | yes (hc-level) |
 | Native team messaging (SendMessage) | only within its own team topology, so **not** across standalone runs | no |
 | Native transcript | `$CLAUDE_CONFIG_DIR/projects/**.jsonl` (to verify) | `$CODEX_HOME/sessions/**.jsonl` |

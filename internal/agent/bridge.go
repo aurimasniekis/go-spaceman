@@ -174,7 +174,12 @@ func (a *Agent) bridgeCall(ctx context.Context, req bridgeRequest) bridgeRespons
 	}
 	switch req.Tool {
 	default:
+		if req.Tool != proto.ToolCatalog { // the bridge fetches that one by itself
+			a.turnActivity(ctx, r)
+		}
 		return a.forwardTool(ctx, req)
+	case ToolHookTurn:
+		return a.turnIntake(ctx, r, req)
 	case ToolHookStopFailure:
 		return a.stopFailureIntake(ctx, req)
 	case ToolStatusLine:

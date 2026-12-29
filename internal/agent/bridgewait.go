@@ -37,7 +37,7 @@ const callMayHaveRun = "the call may or may not have taken effect, check before 
 // callsCentral reports whether the agent needs central to serve the tool.
 func callsCentral(tool string) bool {
 	switch tool {
-	case "whoami", "ping", ToolHookStopFailure, ToolStatusLine:
+	case "whoami", "ping", ToolHookStopFailure, ToolHookTurn, ToolStatusLine:
 		return false
 	}
 	return true
