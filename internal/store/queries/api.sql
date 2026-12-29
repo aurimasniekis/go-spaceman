@@ -16,9 +16,6 @@ RETURNING seq;
 -- name: ChangesAfter :many
 SELECT * FROM changes WHERE seq > sqlc.arg(after) ORDER BY seq LIMIT sqlc.arg(lim);
 
--- name: ChangesAfterForSpaces :many
-SELECT * FROM changes WHERE seq > sqlc.arg(after) AND (space_id IS NULL OR space_id IN (sqlc.slice(spaces))) ORDER BY seq LIMIT sqlc.arg(lim);
-
 -- name: OldestChangeSeq :one
 SELECT CAST(coalesce(min(seq), 0) AS INTEGER) AS oldest FROM changes;
 

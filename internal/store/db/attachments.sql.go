@@ -412,13 +412,13 @@ func (q *Queries) ListItemsLinkedToTask(ctx context.Context, arg ListItemsLinked
 const listRequesterFiles = `-- name: ListRequesterFiles :many
 SELECT f.task_id, f.attachment_id, f.caption, f.handed_over_by, f.handed_over_at, a.name, a.size, a.mime, a.sha256
 FROM requester_files f JOIN attachments a ON a.id = f.attachment_id
-WHERE f.task_id IN (/*SLICE:task_ids*/?) AND a.space_id = ?2 AND f.taken_back_at IS NULL
+WHERE a.space_id = ?1 AND f.task_id IN (/*SLICE:task_ids*/?) AND f.taken_back_at IS NULL
 ORDER BY f.handed_over_at, f.attachment_id
 `
 
 type ListRequesterFilesParams struct {
-	TaskIds []string
 	SpaceID string
+	TaskIds []string
 }
 
 type ListRequesterFilesRow struct {
@@ -433,9 +433,11 @@ type ListRequesterFilesRow struct {
 	Sha256       string
 }
 
+// A numbered parameter may not follow a slice list: the list takes the numbers it would have (TestNoNumberedParameterAfterSlice).
 func (q *Queries) ListRequesterFiles(ctx context.Context, arg ListRequesterFilesParams) ([]ListRequesterFilesRow, error) {
 	query := listRequesterFiles
 	var queryParams []interface{}
+	queryParams = append(queryParams, arg.SpaceID)
 	if len(arg.TaskIds) > 0 {
 		for _, v := range arg.TaskIds {
 			queryParams = append(queryParams, v)
@@ -444,7 +446,6 @@ func (q *Queries) ListRequesterFiles(ctx context.Context, arg ListRequesterFiles
 	} else {
 		query = strings.Replace(query, "/*SLICE:task_ids*/?", "NULL", 1)
 	}
-	queryParams = append(queryParams, arg.SpaceID)
 	rows, err := q.db.QueryContext(ctx, query, queryParams...)
 	if err != nil {
 		return nil, err

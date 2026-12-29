@@ -54,7 +54,8 @@ WHERE a.id = sqlc.arg(id) AND a.space_id = sqlc.arg(space_id) AND EXISTS (
 -- name: ListRequesterFiles :many
 SELECT f.task_id, f.attachment_id, f.caption, f.handed_over_by, f.handed_over_at, a.name, a.size, a.mime, a.sha256
 FROM requester_files f JOIN attachments a ON a.id = f.attachment_id
-WHERE f.task_id IN (sqlc.slice(task_ids)) AND a.space_id = sqlc.arg(space_id) AND f.taken_back_at IS NULL
+-- A numbered parameter may not follow a slice list: the list takes the numbers it would have (TestNoNumberedParameterAfterSlice).
+WHERE a.space_id = sqlc.arg(space_id) AND f.task_id IN (sqlc.slice(task_ids)) AND f.taken_back_at IS NULL
 ORDER BY f.handed_over_at, f.attachment_id;
 
 -- name: GetRequesterFile :one

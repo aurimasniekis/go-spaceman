@@ -155,8 +155,31 @@ func TestRequesterFilesOverHTTP(t *testing.T) {
 	if f.HandedOverBy != "" {
 		t.Fatalf("the requester sees who handed it over: %+v", f)
 	}
-	if l := a.do("GET", base+"/tasks", nil); l.status != 200 || strings.Contains(string(l.body), "handed_over_by") {
-		t.Fatalf("task list of the requester: %d %s", l.status, l.body)
+	// The list reads the files of all its tasks at once, so it needs a space with two or more.
+	listed := func(c *client) []file {
+		t.Helper()
+		r := c.do("GET", base+"/tasks", nil)
+		expect(t, r, 200)
+		var out struct {
+			Tasks []doc `json:"tasks"`
+		}
+		r.json(t, &out)
+		for _, d := range out.Tasks {
+			if d.ID == taskA.ID {
+				return d.RequesterFiles
+			}
+		}
+		t.Fatalf("task list without the task: %s", r.body)
+		return nil
+	}
+	if all := get(full, base+"/tasks"+"/"+taskB.ID); len(all.RequesterFiles) != 1 {
+		t.Fatalf("second task with a file: %+v", all)
+	}
+	if l := listed(a); len(l) != 1 || l[0] != f {
+		t.Fatalf("task list of the requester: %+v", l)
+	}
+	if l := listed(full); len(l) != 1 || l[0].AttachmentID != shot || l[0].HandedOverBy != actor.ID {
+		t.Fatalf("task list with full read: %+v", l)
 	}
 	if l := a.do("GET", base+"/inbox", nil); l.status != 200 || strings.Contains(string(l.body), "handed_over_by") {
 		t.Fatalf("inbox list of the requester: %d %s", l.status, l.body)

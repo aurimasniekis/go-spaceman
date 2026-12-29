@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"reflect"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -20,20 +21,28 @@ var RequesterFileRules = map[string]Rule{
 
 // hideHandlers leaves handed_over_by out of every answer that carries a task or an inbox item, unless the caller has full
 // read of it (queue:read, inbox:read). It is the one place that does, for reads and writes alike: a write permission needs
-// no read permission. A new answer type that carries either belongs here.
+// no read permission. A new answer type that carries either belongs here (TestEveryRequesterFileAnswerIsHandled).
 func (d *Deps) hideHandlers(ctx huma.Context, _ string, v any) (any, error) {
 	var tasks []*queue.Task
 	var items []*inbox.Item
-	switch b := v.(type) {
+	// A handler may answer with a struct or with a pointer to it; the cases below name the pointer. The files are pointers,
+	// so hiding in this copy hides in the answer.
+	body := v
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Struct {
+		p := reflect.New(rv.Type())
+		p.Elem().Set(rv)
+		body = p.Interface()
+	}
+	switch b := body.(type) {
 	case *queue.Task:
 		tasks = []*queue.Task{b}
-	case QueueOut:
+	case *QueueOut:
 		tasks = b.Tasks
-	case ResumeOut:
+	case *ResumeOut:
 		tasks = []*queue.Task{b.Task}
 	case *inbox.Item:
 		items = []*inbox.Item{b}
-	case InboxPage:
+	case *InboxPage:
 		items = b.Items
 	default:
 		return v, nil
