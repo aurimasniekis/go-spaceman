@@ -11628,8 +11628,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
 ### ADR-0132 — Files handed to the requester: a hand-over per task, `attachment:read_own`, and at least 30 days of retention (security-relevant change)
 
 - **Status:** Accepted, 2026-12-28 (operator request and decision: on in every space from the start, no approval step and no
-  switch per space). The server part is implemented and tested with simulated evidence; the web UI, CLI commands and user
-  guide follow in a second change. **Security-relevant change:** a narrowed API token can now read the content of some files
+  switch per space). Implemented and tested with simulated evidence: the server part, then the web
+  UI, the CLI command and the user guide. **Security-relevant change:** a narrowed API token can now read the content of some files
   of a space, and agents decide which.
 - **Context:**
   - An intake service files inbox items with a narrowed token (`inbox:write`, `inbox:read_own`, `queue:read_own`,
@@ -11719,3 +11719,13 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   later would miss earlier files, and workers don't know the items); letting every file of a finished task out (nothing
   would be deliberate); signed public links (they work for whoever holds them, and can't follow a revoked token);
   showing a subtask's files on the parent's items by itself.
+- **Update 2026-12-29 (web UI, CLI and guide):**
+  - The inbox item and the task show `requester_files` apart from `attachments`, with caption, time and the run that handed
+    each one over; a person with write access takes one back after a confirmation (`spaceman task take-back-file` from the
+    CLI). The Telegram Mini App shows them without taking back.
+  - `requester_files` entries carry `handed_over_by` (the run; only agents hand over). It is **left out** of every answer
+    that carries a task or an inbox item when the caller lacks `queue:read` (task) or `inbox:read` (item): reads and writes
+    alike, decided in one place, so a requester sees what it saw before.
+  - **Stricter access check (security-relevant change):** `create-task` with `from_inbox_item` needs read access to the item:
+    `inbox:read`, or `inbox:read_own` for one the same token filed. Otherwise the answer is the 404 of an unknown item and
+    nothing is created.

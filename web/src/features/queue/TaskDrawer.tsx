@@ -7,6 +7,7 @@ import { AnchorLink } from '@/components/AnchorLink'
 import { AttachmentList } from '@/components/AttachmentList'
 import { useAppForm } from '@/components/form/appForm'
 import { MarkdownView } from '@/components/MarkdownView'
+import { RequesterFiles } from '@/components/RequesterFiles'
 import { datetime } from '@/lib/format'
 import { notifyError, notifyOk } from '@/lib/notify'
 import { TaskPriority, TaskStatus, transitions } from './badges'
@@ -150,6 +151,7 @@ export function TaskDrawer({ spaceId, task, tasks, canWrite, onClose }: { spaceI
         {t.acceptance && <Stack gap={2}><Text size="xs" c="dimmed" tt="uppercase" fw={600}>Acceptance criteria</Text><MarkdownView source={t.acceptance} spaceId={spaceId} /></Stack>}
         {t.result && <Stack gap={2}><Text size="xs" c="dimmed" tt="uppercase" fw={600}>Result</Text><MarkdownView source={t.result} spaceId={spaceId} /></Stack>}
         <AttachmentList spaceId={spaceId} list={t.attachments ?? []} cols={{ base: 2, sm: 3 }} />
+        <RequesterFiles spaceId={spaceId} files={t.requester_files ?? []} canWrite={canWrite} cols={{ base: 2, sm: 3 }} />
         <Stack gap={4}>
           <Text size="xs" c="dimmed" tt="uppercase" fw={600}>Depends on</Text>
           {canWrite ? (

@@ -1348,6 +1348,32 @@ test('documentation screenshots', async ({ page, browser }) => {
     // The first fetch can run before the page's own change feed connects: wait for a refetch (every 15 s) that counts it.
     await expect(page.getByTestId('system-counts')).toContainText(/Live streams[1-9]/, { timeout: 40_000 })
   })
+  // Files handed to the requester (ADR-0132), in a space of their own so that no earlier capture changes: an item filed as
+  // a task, and a control that hands a screenshot and a report over for it.
+  const support = await mk('support', 'Support requests', 'Requests an intake service files for the teams', 'Answer requests with what was asked for.')
+  await api.call('PUT', `/spaces/${support.id}/limits`, { values: { control_autostart: 0 } })
+  await api.call('PUT', `/spaces/${support.id}/accounts`, { items: [{ account_id: teamClaude.id, default: true }] })
+  await api.call('PUT', `/spaces/${support.id}/roles/control`, { template_id: tControl.id, description: 'Answers requests.', settings: {} })
+  await expect.poll(async () => (await api.call<{ lease?: { valid: boolean } }>('GET', `/spaces/${support.id}`)).lease?.valid, { timeout: 30_000 }).toBe(true)
+  const request = await api.call<Item>('POST', `/spaces/${support.id}/inbox`, { body: 'Show me the failed settlement run\n\nPlease send what the run printed before it gave up.' })
+  const answer = await api.call<T>('POST', `/spaces/${support.id}/tasks`, { title: 'Show the failed settlement run', from_inbox_item: request.id })
+  const shot = await api.upload(support.id, 'settlement-run.png', 'image/png', terminalShot)
+  const summary = await api.upload(support.id, 'summary.txt', 'text/plain', Buffer.from('Three attempts, all during the bank maintenance window.\n'))
+  const share = (attachment: string, caption: string) => `/call spaceman_requester_file_share ${JSON.stringify({ task_id: answer.id, attachment, caption })}`
+  await launch(support.id, 'control', 'control', 'claude-code',
+    `Answer the request.\n${share(shot.id, 'What the run printed before it gave up.')}\n${share(summary.id, 'The three attempts in short.')}`)
+  await expect.poll(async () => (await api.call<{ requester_files?: unknown[] }>('GET', `/spaces/${support.id}/inbox/${request.id}`)).requester_files?.length, { timeout: 30_000 }).toBe(2)
+  await capture(page, 'inbox-item-files', async () => {
+    await page.goto(`/spaces/${support.id}/inbox/${request.id}`)
+    await expect(page.getByText('Handed to the requester')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Take back summary.txt' })).toBeVisible()
+  })
+  await capture(page, 'queue-task-files', async () => {
+    await page.goto(`/spaces/${support.id}/queue`)
+    await page.getByRole('listitem', { name: /Show the failed settlement run/ }).click()
+    await expect(page.getByText('Handed to the requester')).toBeVisible()
+  })
+
   mkdirSync(join(process.cwd(), 'test-results'), { recursive: true })
   writeFileSync(join(process.cwd(), 'test-results', 'a11y-report.txt'), a11y.join('\n') + '\n')
   expect(a11y, `accessibility violations:\n${a11y.join('\n')}`).toEqual([])

@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/aurimasniekis/go-spaceman/internal/api"
@@ -11,6 +12,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/auth"
 	"github.com/aurimasniekis/go-spaceman/internal/authz"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
+	"github.com/aurimasniekis/go-spaceman/internal/queue"
 	"github.com/aurimasniekis/go-spaceman/internal/requesterfiles"
 )
 
@@ -149,6 +151,92 @@ func TestRequesterFilesOverHTTP(t *testing.T) {
 	if td := get(a, base+"/tasks/"+taskA.ID); len(td.RequesterFiles) != 1 || td.RequesterFiles[0] != f || len(td.Attachments) != 0 {
 		t.Fatalf("task %+v", td)
 	}
+	// Who handed it over is the space's business: left out for the requester, there for a full read, in every view.
+	if f.HandedOverBy != "" {
+		t.Fatalf("the requester sees who handed it over: %+v", f)
+	}
+	// The list reads the files of all its tasks at once, so it needs a space with two or more.
+	listed := func(c *client) []file {
+		t.Helper()
+		r := c.do("GET", base+"/tasks", nil)
+		expect(t, r, 200)
+		var out struct {
+			Tasks []doc `json:"tasks"`
+		}
+		r.json(t, &out)
+		for _, d := range out.Tasks {
+			if d.ID == taskA.ID {
+				return d.RequesterFiles
+			}
+		}
+		t.Fatalf("task list without the task: %s", r.body)
+		return nil
+	}
+	if all := get(full, base+"/tasks"+"/"+taskB.ID); len(all.RequesterFiles) != 1 {
+		t.Fatalf("second task with a file: %+v", all)
+	}
+	if l := listed(a); len(l) != 1 || l[0] != f {
+		t.Fatalf("task list of the requester: %+v", l)
+	}
+	if l := listed(full); len(l) != 1 || l[0].AttachmentID != shot || l[0].HandedOverBy != actor.ID {
+		t.Fatalf("task list with full read: %+v", l)
+	}
+	if l := a.do("GET", base+"/inbox", nil); l.status != 200 || strings.Contains(string(l.body), "handed_over_by") {
+		t.Fatalf("inbox list of the requester: %d %s", l.status, l.body)
+	}
+	// A status change answers with the item: a token that may link its item (queue:read) but still reads only its own
+	// inbox items gets no run ID there either.
+	linker := issue("linker", "inbox:write", "inbox:read_own", "queue:read")
+	mine := post(linker, base+"/inbox", map[string]any{"body": "from the linker"})
+	r := linker.do("POST", base+"/inbox/"+mine.ID+"/status", map[string]any{"status": "in_progress", "linked_kind": "task", "linked_id": taskA.ID},
+		"If-Match", api.ETag(mine.Version))
+	expect(t, r, 200)
+	if body := string(r.body); !strings.Contains(body, shot) || strings.Contains(body, "handed_over_by") {
+		t.Fatalf("status change of an own-scoped token: %s", body)
+	}
+	for _, path := range []string{base + "/inbox/" + itemA.ID, base + "/tasks/" + taskA.ID} {
+		if d := get(full, path); len(d.RequesterFiles) != 1 || d.RequesterFiles[0].HandedOverBy != actor.ID {
+			t.Fatalf("%s: %+v", path, d.RequesterFiles)
+		}
+	}
+	// Task writes answer with the whole task: a token that may write the queue but not read it gets no run ID from any.
+	writer := issue("writer", "queue:write", "queue:read_own")
+	policy := map[string]any{"max_active": 2, "incident_insertion": "top", "incident_preempts": true, "escalation_reorders": false,
+		"incident_workers": "pause", "incident_resume": "manual", "version": 0}
+	expect(t, full.do("PUT", base+"/queue/policy", policy), 200)
+	work := post(full, base+"/tasks", map[string]any{"title": "work", "status": "ready"})
+	share(work.ID, shot)
+	task := base + "/tasks/" + work.ID
+	write := func(c *client, method, path string, body map[string]any, hidden bool) {
+		t.Helper()
+		var header []string
+		if body["status"] != nil || body["title"] != nil || body["decision"] != nil {
+			header = []string{"If-Match", api.ETag(get(full, task).Version)}
+		}
+		r := c.do(method, path, body, header...)
+		expect(t, r, 200)
+		if got := string(r.body); !strings.Contains(got, shot) || strings.Contains(got, "handed_over_by") == hidden {
+			t.Fatalf("%s %s: %s", method, path, got)
+		}
+	}
+	write(writer, "POST", task+"/status", map[string]any{"status": "running"}, true)
+	write(writer, "POST", task+"/escalate", map[string]any{"reason": "soon"}, true)
+	write(writer, "POST", task+"/move", map[string]any{"to": "top"}, true)
+	write(writer, "PUT", task+"/dependencies", map[string]any{"depends_on": []string{}}, true)
+	write(writer, "PUT", task, map[string]any{"title": "work", "objective": "", "acceptance": "", "priority": "high", "exclusions": []string{}}, true)
+	write(full, "POST", task+"/move", map[string]any{"to": "top"}, false)
+	post(full, base+"/tasks", map[string]any{"title": "outage", "kind": "incident", "status": "ready"}) // preempts work
+	write(writer, "POST", task+"/resume", nil, true)
+	// An untrusted source's incident is a proposal the writer decides.
+	prop, _, err := h.c.Queue.Create(ctx, actor, alpha, queue.CreateInput{Title: "proposal", Kind: "incident", Status: queue.Ready,
+		Triggers: []string{"subscription:sub_00000000000000000000000000"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task = base + "/tasks/" + prop.ID
+	share(prop.ID, shot)
+	write(writer, "POST", task+"/incident", map[string]any{"decision": "dismiss"}, true)
+
 	expect(t, a.do("GET", base+"/attachments/"+shot, nil), 200)
 	content := a.raw("GET", base+"/attachments/"+shot+"/content", nil)
 	expect(t, content, 200)

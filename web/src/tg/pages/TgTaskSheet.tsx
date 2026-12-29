@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { api, ifMatch, unwrap, type Task } from '@/api/client'
 import { keys } from '@/api/queries'
 import { AttachmentList } from '@/components/AttachmentList'
+import { RequesterFiles } from '@/components/RequesterFiles'
 import { MarkdownView } from '@/components/MarkdownView'
 import { AnchorLink } from '@/components/AnchorLink'
 import { TaskPriority, TaskStatus, transitions } from '@/features/queue/badges'
@@ -70,6 +71,7 @@ export function TgTaskSheet({ spaceId, task, tasks, canWrite, onClose }: { space
         {t.acceptance && <Stack gap={2}><Text size="xs" c="dimmed" tt="uppercase" fw={600}>Acceptance criteria</Text><MarkdownView source={t.acceptance} spaceId={spaceId} /></Stack>}
         {t.result && <Stack gap={2}><Text size="xs" c="dimmed" tt="uppercase" fw={600}>Result</Text><MarkdownView source={t.result} spaceId={spaceId} /></Stack>}
         <AttachmentList spaceId={spaceId} list={t.attachments ?? []} cols={{ base: 2, sm: 3 }} />
+        <RequesterFiles spaceId={spaceId} files={t.requester_files ?? []} canWrite={canWrite} cols={{ base: 2, sm: 3 }} />
         {t.depends_on.length > 0 && <Text size="sm">Depends on: {t.depends_on.map(titleOf).join(', ')}</Text>}
         {t.blockers.length > 0 && <Stack gap={2}><Text size="xs" c="dimmed" tt="uppercase" fw={600}>Blockers</Text>{t.blockers.map((b) => <Text key={b.id} size="sm">• {b.note || b.ref_id}</Text>)}</Stack>}
         <Text size="xs" c="dimmed">Created {datetime(t.created_at)}{t.started_at ? ` · started ${datetime(t.started_at)}` : ''}{t.finished_at ? ` · finished ${datetime(t.finished_at)}` : ''}</Text>

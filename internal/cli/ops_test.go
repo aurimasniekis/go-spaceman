@@ -144,6 +144,21 @@ func TestSecretsOnRequest(t *testing.T) {
 	pw.code(t, ExitUsage, "password", "change", "--current-password-stdin", "--new-password-stdin")
 }
 
+// Taking a handed-over file back is a DELETE of the task's requester-files (ADR-0132).
+func TestTaskTakeBackFile(t *testing.T) {
+	t.Parallel()
+	f := newFake(t)
+	f.on("DELETE "+sp+"/tasks/tsk_1/requester-files/att_1", func(w http.ResponseWriter, _ *http.Request, _ map[string]any) { w.WriteHeader(http.StatusNoContent) })
+	e := f.env()
+	if r := e.run(t, "task", "take-back-file", "--space", spaceID, "tsk_1", "att_1"); r.code != 0 || !strings.Contains(r.out+r.err, "File taken back.") {
+		t.Fatalf("%+v", r)
+	}
+	if n := f.count("DELETE", sp+"/tasks/tsk_1/requester-files/att_1"); n != 1 {
+		t.Fatalf("%d requests", n)
+	}
+	e.code(t, ExitUsage, "task", "take-back-file", "--space", spaceID, "tsk_1")
+}
+
 // Downloads go to --out (never a terminal), refuse to overwrite without --force and never leave a partial file.
 func TestDownloadsAndUploads(t *testing.T) {
 	t.Parallel()

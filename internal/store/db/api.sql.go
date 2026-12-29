@@ -8,7 +8,6 @@ package db
 import (
 	"context"
 	"database/sql"
-	"strings"
 )
 
 const changesAfter = `-- name: ChangesAfter :many
@@ -22,59 +21,6 @@ type ChangesAfterParams struct {
 
 func (q *Queries) ChangesAfter(ctx context.Context, arg ChangesAfterParams) ([]Change, error) {
 	rows, err := q.db.QueryContext(ctx, changesAfter, arg.After, arg.Lim)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []Change{}
-	for rows.Next() {
-		var i Change
-		if err := rows.Scan(
-			&i.Seq,
-			&i.At,
-			&i.SpaceID,
-			&i.ResourceType,
-			&i.ResourceID,
-			&i.Action,
-			&i.Version,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const changesAfterForSpaces = `-- name: ChangesAfterForSpaces :many
-SELECT seq, at, space_id, resource_type, resource_id, "action", version FROM changes WHERE seq > ?1 AND (space_id IS NULL OR space_id IN (/*SLICE:spaces*/?)) ORDER BY seq LIMIT ?3
-`
-
-type ChangesAfterForSpacesParams struct {
-	After  int64
-	Spaces []sql.NullString
-	Lim    int64
-}
-
-func (q *Queries) ChangesAfterForSpaces(ctx context.Context, arg ChangesAfterForSpacesParams) ([]Change, error) {
-	query := changesAfterForSpaces
-	var queryParams []interface{}
-	queryParams = append(queryParams, arg.After)
-	if len(arg.Spaces) > 0 {
-		for _, v := range arg.Spaces {
-			queryParams = append(queryParams, v)
-		}
-		query = strings.Replace(query, "/*SLICE:spaces*/?", strings.Repeat(",?", len(arg.Spaces))[1:], 1)
-	} else {
-		query = strings.Replace(query, "/*SLICE:spaces*/?", "NULL", 1)
-	}
-	queryParams = append(queryParams, arg.Lim)
-	rows, err := q.db.QueryContext(ctx, query, queryParams...)
 	if err != nil {
 		return nil, err
 	}

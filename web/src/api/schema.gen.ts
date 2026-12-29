@@ -13298,6 +13298,8 @@ export interface components {
             caption?: string;
             /** Format: date-time */
             handed_over_at: string;
+            /** @description The run that handed it over. Left out for callers without queue:read (on a task) or inbox:read (on an inbox item) */
+            handed_over_by?: string;
             /** @description Media type sniffed from the content */
             mime: string;
             name: string;
@@ -14840,7 +14842,7 @@ export interface components {
             attachment_ids?: string[];
             depends_on?: string[];
             exclusions?: string[];
-            /** @description Create the task from an inbox item: the item is marked done and linked to the task */
+            /** @description Create the task from an inbox item: the item is marked done and linked to the task. The caller must be able to read the item (inbox:read, or inbox:read_own for one this token filed); any other is not found */
             from_inbox_item?: string;
             /** @enum {string} */
             kind?: "ordinary" | "incident";

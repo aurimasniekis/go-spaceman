@@ -139,7 +139,10 @@ func schemaNamer(t reflect.Type, hint string) string {
 
 // Register builds the API on mux and returns it (also used by `spaceman openapi` with a zero Deps).
 func Register(mux *http.ServeMux, d *Deps) huma.API {
-	api := humago.NewWithPrefix(mux, Prefix, Config())
+	cfg := Config()
+	// Before huma's own transformers, which wrap the body in another type.
+	cfg.Transformers = append(cfg.Transformers, d.hideHandlers)
+	api := humago.NewWithPrefix(mux, Prefix, cfg)
 	api.UseMiddleware(d.authorizeOps(api))
 	registerSystem(api, d)
 	registerAuth(api, d)

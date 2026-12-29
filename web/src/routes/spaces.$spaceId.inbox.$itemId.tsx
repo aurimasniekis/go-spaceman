@@ -11,6 +11,7 @@ import { AnchorLink } from '@/components/AnchorLink'
 import { AttachmentList } from '@/components/AttachmentList'
 import { ErrorAlert } from '@/components/ErrorAlert'
 import { MarkdownView } from '@/components/MarkdownView'
+import { RequesterFiles } from '@/components/RequesterFiles'
 import { InboxStatusBadge, ProvenanceBadges, sourceLabel, UrgencyBadge } from '@/features/inbox/badges'
 import { TaskModal } from '@/features/queue/TaskModal'
 import { atLeast, roleIn } from '@/lib/access'
@@ -105,6 +106,7 @@ function ItemPage() {
         )}
       </Card>
       <AttachmentList spaceId={spaceId} list={it.attachments ?? []} />
+      <RequesterFiles spaceId={spaceId} files={it.requester_files ?? []} canWrite={canWrite} />
       {Object.keys(it.trusted ?? {}).length > 0 && (
         <Stack gap={4}>
           <Text size="sm" fw={600}>Source metadata</Text>

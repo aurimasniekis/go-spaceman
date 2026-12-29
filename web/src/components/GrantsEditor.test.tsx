@@ -31,6 +31,7 @@ describe('GrantsEditor permission picker', () => {
     const options = () => within(screen.getByRole('listbox', { name: 'Permissions of grant 1', hidden: true })).getAllByRole('option', { hidden: true }).map((o) => o.textContent)
     const { rerender } = show([{ role: 'viewer', domain: 'spc_1' }], true)
     expect(options()).toContain('inbox:read_own')
+    expect(options()).toContain('attachment:read_own')
     expect(options()).not.toContain('inbox:write')
     expect(options()).not.toContain('node:read')
     rerender(<MantineProvider><GrantsEditor scoped value={[{ role: 'viewer', domain: '*' }]} onChange={vi.fn()} /></MantineProvider>)

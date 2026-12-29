@@ -91,14 +91,15 @@ A narrowed list that holds `object:write` without `object:read` can still read a
 operations that need only `object:write`. Only `set-inbox-status` is own-scoped, and it also needs `inbox:read` or
 `inbox:read_own`.
 
-A token for a service that files inbox items in every space and reads back only its own:
+A token for an intake service that files inbox items with files in every space, follows them and downloads the files agents
+hand over for them, and reads back only its own:
 
 ```sh
-spaceman token create intake --grant 'operator:*+inbox:write+inbox:read_own+queue:read_own' --expires-in-days 90
+spaceman token create intake --grant 'operator:*+inbox:write+inbox:read_own+queue:read_own+attachment:write+attachment:read_own' --expires-in-days 90
 ```
 
-Add `+attachment:read_own` so that it can also download the files agents hand over for its items, and `+attachment:write` so
-that it can upload files for them. Without `attachment:read`, a token can put only two kinds of files in `attachment_ids`:
+`attachment:write` lets it upload files for its items and `attachment:read_own` download the handed-over ones; leave out
+what it doesn't need. Without `attachment:read`, a token can put only two kinds of files in `attachment_ids`:
 those it uploaded itself, and those handed over for its items. Any other ID is refused like an unknown one. A new token has to
 upload a file again, and so does any such token for files uploaded before the upgrade that added `attachment:read_own`.
 
@@ -119,7 +120,7 @@ An operator token that isn't narrowed can ask too. Answers that wait for a revie
 `inquiry:review` in a web session only, never to a token.
 
 Over the API, the first grant is `{"role": "operator", "domain": "*", "permissions": ["inbox:write", "inbox:read_own",
-"queue:read_own"]}` in `POST /api/v1/tokens`. In the web UI, the **New token** dialog has an optional
+"queue:read_own", "attachment:write", "attachment:read_own"]}` in `POST /api/v1/tokens`. In the web UI, the **New token** dialog has an optional
 permission list under each grant. It offers only the permissions the grant's role holds (and global-only ones only for
 "All spaces"), and leaving it empty keeps the whole role. It allows at most 32 permissions per grant. If a role or scope
 change leaves none of the picked permissions valid, the grant stays narrowed and empty: the dialog says so, lists what

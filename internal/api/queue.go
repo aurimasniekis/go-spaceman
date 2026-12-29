@@ -54,6 +54,24 @@ func filedTasks(ctx context.Context, ib *inbox.Service, spaceID string, sc ReadS
 	return out, nil
 }
 
+// readableItem returns an inbox item the caller may read: any with inbox:read, else with inbox:read_own one this token
+// filed. Any other is not found, exactly like an unknown one.
+func (d *Deps) readableItem(ctx context.Context, ib *inbox.Service, spaceID, id string) (*inbox.Item, error) {
+	p := PrincipalFrom(ctx)
+	if d.Authz == nil || p == nil {
+		return nil, apperr.New(apperr.CodeForbidden, "forbidden")
+	}
+	if d.Authz.AllowedAll(p.Subjects(), spaceID, authz.InboxRead) {
+		return ib.Get(ctx, spaceID, id)
+	}
+	// A filer without a user or a token matches no item.
+	f := inbox.Filer{TokenID: p.TokenID}
+	if p.User != nil && d.Authz.AllowedAll(p.Subjects(), spaceID, authz.InboxReadOwn) {
+		f.UserID = p.User.ID
+	}
+	return ib.GetFiled(ctx, spaceID, id, f)
+}
+
 // TaskPath identifies a task.
 type TaskPath struct {
 	SpaceID string `path:"space_id" maxLength:"64"`
@@ -73,7 +91,7 @@ type TaskBody struct {
 	AssigneeRole  string   `json:"assignee_role,omitempty" maxLength:"48"`
 	Workspace     string   `json:"workspace,omitempty" maxLength:"256"`
 	DependsOn     []string `json:"depends_on,omitempty" maxItems:"50"`
-	FromInboxItem string   `json:"from_inbox_item,omitempty" maxLength:"64" doc:"Create the task from an inbox item: the item is marked done and linked to the task"`
+	FromInboxItem string   `json:"from_inbox_item,omitempty" maxLength:"64" doc:"Create the task from an inbox item: the item is marked done and linked to the task. The caller must be able to read the item (inbox:read, or inbox:read_own for one this token filed); any other is not found"`
 	AttachmentIDs []string `json:"attachment_ids,omitempty" maxItems:"20" doc:"Attachments of this space the task references (an inbox item's attachments are added)"`
 }
 
@@ -204,7 +222,7 @@ func RegisterQueue(svc *queue.Service, ib *inbox.Service) func(api huma.API, d *
 						DependsOn: in.Body.DependsOn, AttachmentIDs: in.Body.AttachmentIDs, Triggers: []string{queue.TriggerOperator}}
 					var item *inbox.Item
 					if in.Body.FromInboxItem != "" {
-						it, err := ib.Get(ctx, in.SpaceID, in.Body.FromInboxItem)
+						it, err := d.readableItem(ctx, ib, in.SpaceID, in.Body.FromInboxItem)
 						if err != nil {
 							return nil, err
 						}

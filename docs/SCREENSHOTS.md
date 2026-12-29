@@ -7,6 +7,9 @@
 > authenticator key shown in `setup-mfa` belongs to such a throwaway account. No placeholders or mock-ups.
 > A row is `current` only when its images were regenerated after the last change to that UI area.
 
+`inbox-item-files` and `queue-task-files` (files handed to the requester) are captured by the script but have no images
+yet: add their rows and the `<Shot>` tags with the next full regeneration.
+
 | Shot name | Guide(s) | UI area | Status |
 |---|---|---|---|
 | `overview` | Observability, Overview | The reworked Overview: the top attention items, usage tokens with the delta and top spaces and models, and the accounts strip (usage and windows are invented figures served for the shot) | current |

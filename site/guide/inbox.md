@@ -39,6 +39,16 @@ Operators can mark an item in progress or done, defer it until a time, reject it
 change is checked against the version you saw, so two people cannot overwrite each other's decision, and every change is
 audited.
 
+## Files handed to the requester
+
+When the item is linked to a task, the files an agent [handed to the requester](/guide/agent-tools#files-for-the-requester)
+for that task appear under **Handed to the requester**, apart from the item's own attachments, each with its caption, when
+it was handed over and by which run. Images open in the same viewer as other attachments. The task in the queue shows them
+too. **People outside the space may be able to read these files.** With write access, **Take back** ends a hand-over after
+a confirmation: the requester no longer sees the file, copies already downloaded stay, the file stays in the space, and only
+control can hand it over for the task again. The [Telegram Mini App](/guide/telegram) shows these files but can't take
+them back.
+
 ## Finding items by correlation ID
 
 An item can carry a **correlation ID**, the sender's own reference for the work it belongs to. The list takes it as a
