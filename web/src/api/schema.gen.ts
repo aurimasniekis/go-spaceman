@@ -14840,7 +14840,7 @@ export interface components {
             attachment_ids?: string[];
             depends_on?: string[];
             exclusions?: string[];
-            /** @description Create the task from an inbox item: the item is marked done and linked to the task */
+            /** @description Create the task from an inbox item: the item is marked done and linked to the task. The caller must be able to read the item (inbox:read, or inbox:read_own for one this token filed); any other is not found */
             from_inbox_item?: string;
             /** @enum {string} */
             kind?: "ordinary" | "incident";
