@@ -6,7 +6,7 @@ import { useForm } from '@tanstack/react-form'
 import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import { useEffect, useMemo, useState } from 'react'
-import { api, ApiError, ifMatch, unwrap, type Schedule, type ScheduleInput } from '@/api/client'
+import { api, ApiError, check, ifMatch, unwrap, type Schedule, type ScheduleInput } from '@/api/client'
 import { keys, useMe, useSchedule, useSchedules } from '@/api/queries'
 import { AnchorLink } from '@/components/AnchorLink'
 import { errorMessage, ErrorAlert } from '@/components/ErrorAlert'
@@ -94,7 +94,7 @@ function ScheduleDrawer({ spaceId, id, canWrite, onClose, onEdit }: { spaceId: s
   const remove = async () => {
     if (!s || !window.confirm(`Delete the schedule "${s.name}"? What it created stays.`)) return
     try {
-      unwrap(await api.DELETE('/spaces/{space_id}/schedules/{schedule_id}', { params: { path: { space_id: spaceId, schedule_id: s.id } } }))
+      check(await api.DELETE('/spaces/{space_id}/schedules/{schedule_id}', { params: { path: { space_id: spaceId, schedule_id: s.id } } }))
       void qc.invalidateQueries({ queryKey: keys.schedules(spaceId) })
       notifyOk('Schedule deleted')
       onClose()

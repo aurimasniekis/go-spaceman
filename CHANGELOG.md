@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 - The Repositories page shows each repository's own run for a worktree folder; two repositories with a branch of the same name both showed the newer run.
 - The worktree list and the Repositories page no longer read the launch data of every run of a space to find who owns a folder: with 20,000 runs of 16 KiB launch data, a worktree list spent 1.3 s on it, now about 2 ms. Central applies migration 0102 (an index), which is forward-only.
 - A node agent started after a space was purged now deletes that space's old runs after `journal_retention`. Before, their journal rows and recordings stayed until the agent had connected a second time.
+- Deleting a schedule in the web UI no longer reports an error for a delete that worked, and the list refreshes.
 
 ## [0.1.34] - 2026-12-27
 
