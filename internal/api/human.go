@@ -245,6 +245,9 @@ func RegisterHuman(svc *human.Service) func(api huma.API, d *Deps) {
 						p := h.sets[in.SpaceID].For(probe)
 						return nil, apperr.New(apperr.CodeForbidden, "asking with %s in this space needs the %s role", typeName(probe), p.CreateRole)
 					}
+					if err := d.checkAttachments(ctx, in.SpaceID, b.AttachmentIDs); err != nil {
+						return nil, err
+					}
 					a, _, err := svc.Create(ctx, actor, in.SpaceID, human.CreateInput{Type: b.Type, TypeSlug: b.TypeSlug, Title: b.Title, Body: b.Body, Request: b.Request,
 						Requester: human.Requester{Kind: "operator", ID: actor.ID, Label: actorLabel(ctx)}, TaskID: b.TaskID, BlocksTask: b.BlocksTask,
 						Priority: b.Priority, DueAt: b.DueAt, ExpiresAt: b.ExpiresAt, DedupKey: b.DedupKey, CorrelationID: b.CorrelationID, FollowUpOf: b.FollowUpOf,
@@ -289,6 +292,9 @@ func RegisterHuman(svc *human.Service) func(api huma.API, d *Deps) {
 					if d.Authz == nil || !d.Authz.AllowedAll(p.Subjects(), in.SpaceID, authz.ApprovalDecide) {
 						return nil, d.fail(ctx, "human.respond", apperr.New(apperr.CodeForbidden, "deciding approvals needs approval:decide"))
 					}
+				}
+				if err := d.checkAttachments(ctx, in.SpaceID, in.Body.AttachmentIDs); err != nil {
+					return nil, d.fail(ctx, "human.respond", err)
 				}
 				a, err := svc.Respond(ctx, Actor(ctx), in.SpaceID, in.ActionID, v, human.RespondInput{Outcome: in.Body.Outcome, Response: in.Body.Response,
 					AttachmentIDs: in.Body.AttachmentIDs})
@@ -359,6 +365,9 @@ func RegisterHuman(svc *human.Service) func(api huma.API, d *Deps) {
 				if _, err := d.humanAccess(ctx, svc).action(ctx, in.SpaceID, in.ActionID, humanRespond); err != nil {
 					return nil, d.fail(ctx, "human.comment", err)
 				}
+				if err := d.checkAttachments(ctx, in.SpaceID, in.Body.AttachmentIDs); err != nil {
+					return nil, d.fail(ctx, "human.comment", err)
+				}
 				a, err := svc.Comment(ctx, Actor(ctx), in.SpaceID, in.ActionID, human.CommentInput{Body: in.Body.Body, Label: actorLabel(ctx), AttachmentIDs: in.Body.AttachmentIDs})
 				if err != nil {
 					return nil, d.fail(ctx, "human.comment", err)
@@ -374,6 +383,9 @@ func RegisterHuman(svc *human.Service) func(api huma.API, d *Deps) {
 				Body HumanCommentInput
 			}) (*humanOut, error) {
 				if _, err := d.humanAccess(ctx, svc).action(ctx, in.SpaceID, in.ActionID, humanRespond); err != nil {
+					return nil, d.fail(ctx, "human.clarify", err)
+				}
+				if err := d.checkAttachments(ctx, in.SpaceID, in.Body.AttachmentIDs); err != nil {
 					return nil, d.fail(ctx, "human.clarify", err)
 				}
 				a, err := svc.RequestClarification(ctx, Actor(ctx), in.SpaceID, in.ActionID, human.CommentInput{Body: in.Body.Body, Label: actorLabel(ctx),

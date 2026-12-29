@@ -25,6 +25,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/inbox"
 	"github.com/aurimasniekis/go-spaceman/internal/proto"
 	"github.com/aurimasniekis/go-spaceman/internal/queue"
+	"github.com/aurimasniekis/go-spaceman/internal/requesterfiles"
 )
 
 // Run kinds (fleet.LaunchInput.Kind).
@@ -62,7 +63,9 @@ type Deps struct {
 	Inbox       *inbox.Service
 	Queue       *queue.Service
 	Attachments *attachments.Service
-	Human       *human.Service
+	// RequesterFiles serves the tools that hand files to requesters (ADR-0132); nil registers none.
+	RequesterFiles *requesterfiles.Service
+	Human          *human.Service
 	// EventWaits serves the wait tools (ADR-0123); nil registers none.
 	EventWaits *eventwaits.Service
 	// Extra registers more tools (messages, orchestration) on the same registry.
@@ -99,6 +102,7 @@ func New(d Deps) *Registry {
 	r.registerTasks()
 	r.registerAttachments()
 	r.registerUpload()
+	r.registerRequesterFiles()
 	r.registerHuman()
 	r.registerWaits()
 	r.registerInquiryReads()

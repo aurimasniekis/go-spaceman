@@ -11624,3 +11624,98 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   - A space that holds many slots of a contended node loses them to others as its runs end.
   - Agents learn how many spaces wait before theirs, beyond the run counts they already see; no permission or security default
     changes.
+
+### ADR-0132 — Files handed to the requester: a hand-over per task, `attachment:read_own`, and at least 30 days of retention (security-relevant change)
+
+- **Status:** Accepted, 2026-12-28 (operator request and decision: on in every space from the start, no approval step and no
+  switch per space). The server part is implemented and tested with simulated evidence; the web UI, CLI commands and user
+  guide follow in a second change. **Security-relevant change:** a narrowed API token can now read the content of some files
+  of a space, and agents decide which.
+- **Context:**
+  - An intake service files inbox items with a narrowed token (`inbox:write`, `inbox:read_own`, `queue:read_own`,
+    ADR-0117) and follows them until they are done. It can't fetch a screenshot or report an agent made for it:
+    `attachment:read` covers the whole space, and nothing marks a file as meant for the requester.
+  - Agents upload files (ADR-0109) that stay inside the space. An upload nothing references goes after 24 hours, and
+    attachment retention can be as short as a space sets it (ADR-0045).
+- **Decision:**
+  1. **Nothing leaves without a hand-over.** An agent hands over one attachment for one task with
+     `spaceman_requester_file_share` (task, attachment ID or `spaceman://attachment/<id>`, optional caption of at most 500
+     characters). Attaching, uploading or mentioning a file hands over nothing. The tool's description says that people
+     outside the space may see the file, and never to hand over secrets or internal files.
+  2. **A hand-over belongs to the task, and who sees it follows the item's link at the time of the request.** Table
+     `requester_files` (migration 0103) holds the task, the attachment, the caption, who and when. An item shows the
+     handed-over files of the task it is linked to now (`linked_kind = task`), the same rule `queue:read_own` uses:
+     - *Linked after the hand-over:* the item shows the files from then on.
+     - *Linked to another task later, or unlinked:* it shows the new task's files and no longer the old one's. A caller
+       that changes an item's status without repeating its link clears the link, as before, and loses the files with it.
+     - *Items of several tokens on one task:* each of them sees all files of the task. Linking an item to a task already
+       shows its filer the whole task (objective, result), so files for one requester only need a task of their own. The
+       tool says so, and its answer and the audit event say how many items are linked.
+     - *A revoked and replaced token:* the new token has a new ID and sees nothing of the old one's items, as in ADR-0117.
+       Fetch the files before the token is replaced; a person with `attachment:read` can still get them.
+     - *A subtask's files* show only on items linked to that subtask, never through the parent.
+  3. **Who may hand over.** Control: for any task of its space, in any state. A worker: for the unfinished task it is
+     assigned to and for that task's **ancestors** while they are unfinished. Items are usually linked to the parent task,
+     and without this every file would need a round through control. The worker must name the ancestor itself; nothing goes
+     up on its own. Other tasks of the space are refused, tasks of another space are not found. KB, dreamer, diagnostic and
+     inquiry runs don't have the tool.
+     - The attachment must belong to the space, and the run must be allowed to read it: a file that only a hidden human
+       response refers to (SM-HUM-009) is refused like an unknown one.
+     - At most 20 files per task are handed over at a time. The same attachment again changes nothing and answers with the
+       existing hand-over (caption and time stay).
+  4. **Taking back.** A person or token with `queue:write` (`take-back-requester-file`, `DELETE
+     /spaces/{space_id}/tasks/{task_id}/requester-files/{attachment_id}`) and control (`spaceman_requester_file_take_back`)
+     end a hand-over. From the next request on the file is on no item or task and not found for own-scoped tokens. What was
+     downloaded stays downloaded. A worker can't hand the same content over for that task again, also not uploaded anew under
+     another ID (SHA-256): this holds as long as the attachment that was taken back exists. Control can, which starts a new
+     hand-over.
+  5. **Reading.** `get-inbox-item`, `list-tasks` and `get-task` carry `requester_files` (attachment, task, name, size, type,
+     SHA-256, caption, time), apart from `attachments`, the files the item or task was created with. `list-inbox` leaves
+     both out. The service polls its open items anyway, so there is **no event**; one can be added later.
+  6. **`attachment:read_own`**, a viewer permission for narrowed grants like `inbox:read_own`. With it, and without
+     `attachment:read`, an API token gets metadata (`get-attachment`) and content of an attachment only while it is handed
+     over for a task that an item this very token filed is linked to. One query decides, so everything else is the same 404:
+     another file of the space, a file for somebody else's item, a file of another space, an unknown ID, a hand-over that
+     was taken back. That includes files the token uploaded itself and those attached to its own item: it had them already.
+     Own-scoped content is served with `Cache-Control: private, no-cache`, so a cache asks again and a take-back counts at once.
+     - **Who sees them together.** Every requester linked to a task sees all of its files, whoever asked for them. Linking an
+       item to a task needs `queue:read`, which opens every task of the space, so an outside requester's grant must not hold it.
+       The operator guide warns against it.
+  7. **References by callers without `attachment:read`.** Whoever may write an inbox item, a task, a message, a reply, a human
+     action, a response or a comment, but holds no `attachment:read`, may put only its own files in `attachment_ids`: those
+     uploaded with the same API token (by the same person without a token, for a session), and those its `attachment:read_own`
+     returns to it. Any other ID gets the same 422 as an unknown one. `attachments.uploaded_token_id` records the uploading
+     token; uploads from before it count as nobody's own. One check serves all these operations. Human actions already need a
+     whole role, which includes `attachment:read`, so there it only guards against later changes. With `attachment:read`
+     nothing changes, and agents keep their own check (SM-HUM-009).
+  8. **Retention.** A hand-over is a use of the file. The hourly clean-up of unreferenced uploads leaves a handed-over file
+     alone. After a take-back, a file nothing else uses stays for 24 hours, so that a mistake can be corrected; one that an
+     item, task or message also uses follows their retention, and can go with the next pass when that is over. The retention
+     pass deletes a handed-over file only when the hand-over is at least 30 days old **and** older than the space's own period,
+     the task finished before that period, no open item is linked to the task, and nothing else uses the file. A space that
+     keeps attachments forever keeps these too. Handed-over files count towards the space's quota. Deleting the file deletes the hand-over; purging the space
+     deletes both, whatever their age.
+  9. **Audit.** `attachment.handed_over` and `attachment.taken_back`: who, space, task, attachment, name, size, SHA-256 and
+     the number of linked items. The caption isn't copied into the log. Downloads aren't audited, like other attachment reads.
+- **Surfaces checked:**
+  - *Telegram:* a Telegram principal has no token, so it never gets an own scope. The bot and Mini App show attachments under
+    `attachment:read` as before. Taking back is excluded there.
+  - *MCP:* the external endpoint offers `get_attachment` to a token with `attachment:read_own`, through the same rule and
+    filter; it returns metadata, no content. Taking back is a write tool needing `queue:write`.
+  - *Space export* lists the hand-overs (`requester_files.jsonl`), taken-back ones included. There is no import.
+  - *Backup* holds the table with the rest of the database. **Restoring an older backup brings back hand-overs taken back
+    since**, as it does revoked grants: check them after a restore.
+  - *Moving a space to another node* changes nothing: hand-overs and attachments are central's.
+- **Migration 0103** adds the table, an index over items linked to tasks and the column `attachments.uploaded_token_id`, empty
+  (unknown) for existing uploads. Nothing else of existing rows changes and no file is handed over by it. It is
+  forward-only: going back needs the snapshot taken before it, and loses the hand-overs made since.
+- **Consequences and residual risk:**
+  - An agent decides what leaves the space, so a mistaken or misled agent (prompt injection) can hand over a file it can
+    read. The bounds are the explicit step, its own task line, 20 files per task, the audit event and the take-back. The
+    operator chose this over an approval step.
+  - A requester whose item is linked to a task still sees the name, size, type and hash of the files the task was created with
+    (`attachments`, ADR-0117), not their content.
+- **Rejected:** a mark on the attachment itself (it says nothing about for whom); a hand-over per inbox item (an item linked
+  later would miss earlier files, and workers don't know the items); letting every file of a finished task out (nothing
+  would be deliberate); signed public links (they work for whoever holds them, and can't follow a revoked token);
+  showing a subtask's files on the parent's items by itself.

@@ -346,7 +346,13 @@ func (q *Queries) OldestAuditSeq(ctx context.Context) (int64, error) {
 const retainableAttachments = `-- name: RetainableAttachments :many
 SELECT a.id, a.size FROM attachments a
 WHERE a.space_id = ?1 AND (?2 IS NULL OR a.id = ?2) AND a.created_at < ?3
-  AND EXISTS (SELECT 1 FROM attachment_refs r WHERE r.attachment_id = a.id)
+  AND (EXISTS (SELECT 1 FROM attachment_refs r WHERE r.attachment_id = a.id)
+    OR EXISTS (SELECT 1 FROM requester_files f WHERE f.attachment_id = a.id AND f.taken_back_at IS NULL))
+  AND NOT EXISTS (
+    SELECT 1 FROM requester_files f JOIN tasks t ON t.id = f.task_id WHERE f.attachment_id = a.id AND f.taken_back_at IS NULL AND (
+      f.handed_over_at >= ?3 OR f.handed_over_at >= ?4
+      OR t.status NOT IN ('done', 'failed', 'cancelled') OR t.updated_at >= ?3
+      OR EXISTS (SELECT 1 FROM inbox_items i WHERE i.linked_kind = 'task' AND i.linked_id = t.id AND i.space_id = t.space_id AND i.status NOT IN ('done', 'rejected'))))
   AND NOT EXISTS (
     SELECT 1 FROM attachment_refs r WHERE r.attachment_id = a.id AND (
       r.owner_kind <> 'inbox_item'
@@ -358,14 +364,15 @@ WHERE a.space_id = ?1 AND (?2 IS NULL OR a.id = ?2) AND a.created_at < ?3
           OR (i.linked_kind = 'human_action' AND EXISTS (SELECT 1 FROM human_actions h WHERE h.id = i.linked_id AND h.status IN ('open', 'in_progress')))
           OR EXISTS (SELECT 1 FROM tasks t WHERE t.origin_id = i.id AND t.status NOT IN ('done', 'failed', 'cancelled'))
           OR EXISTS (SELECT 1 FROM human_actions h WHERE h.inbox_item_id = i.id AND h.status IN ('open', 'in_progress'))))))
-ORDER BY a.created_at LIMIT ?4
+ORDER BY a.created_at LIMIT ?5
 `
 
 type RetainableAttachmentsParams struct {
-	SpaceID string
-	OnlyID  interface{}
-	Cutoff  int64
-	Lim     int64
+	SpaceID      string
+	OnlyID       interface{}
+	Cutoff       int64
+	HandedBefore int64
+	Lim          int64
 }
 
 type RetainableAttachmentsRow struct {
@@ -375,12 +382,15 @@ type RetainableAttachmentsRow struct {
 
 // Attachments older than the cutoff that are used only by finished items: every referencing inbox item is done or
 // rejected, unchanged since the cutoff, and neither linked to nor the origin of an open task or human action. An
-// attachment with an owner of any other kind is kept. Unreferenced uploads are left to the hourly collection.
+// attachment with an owner of any other kind is kept. Unreferenced uploads are left to the hourly collection. A file handed
+// to a requester (ADR-0132) is kept until the hand-over is older than both the cutoff and handed_before, its task finished
+// before the cutoff, and no open item is linked to the task.
 func (q *Queries) RetainableAttachments(ctx context.Context, arg RetainableAttachmentsParams) ([]RetainableAttachmentsRow, error) {
 	rows, err := q.db.QueryContext(ctx, retainableAttachments,
 		arg.SpaceID,
 		arg.OnlyID,
 		arg.Cutoff,
+		arg.HandedBefore,
 		arg.Lim,
 	)
 	if err != nil {

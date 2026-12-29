@@ -178,6 +178,9 @@ func RegisterMessages(svc *messages.Service) func(api huma.API, d *Deps) {
 					if in.Body.To == "operators" {
 						return nil, errOperatorsToOperators
 					}
+					if err := d.checkAttachments(ctx, in.SpaceID, in.Body.AttachmentIDs); err != nil {
+						return nil, err
+					}
 					kind := "message"
 					if in.Body.Request {
 						kind = "request"
@@ -222,6 +225,9 @@ func RegisterMessages(svc *messages.Service) func(api huma.API, d *Deps) {
 				}
 				if orig.FromKind != "run" {
 					return nil, d.fail(ctx, "messages.reply", errReplyOnlyRuns)
+				}
+				if err := d.checkAttachments(ctx, in.SpaceID, in.Body.AttachmentIDs); err != nil {
+					return nil, d.fail(ctx, "messages.reply", err)
 				}
 				m, _, err := svc.Send(ctx, Actor(ctx), in.SpaceID, operatorFrom(ctx), messages.SendInput{To: "run:" + orig.FromID, Kind: "reply",
 					Subject: "Re: " + orig.Subject, Body: in.Body.Body, ReplyTo: orig.ID, AttachmentIDs: in.Body.AttachmentIDs})

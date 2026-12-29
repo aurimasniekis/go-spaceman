@@ -9,9 +9,12 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 ### Added
 
 - The run list reaches every run of a space. `GET /spaces/{space_id}/runs` returns `next_cursor` while there are older runs and takes it as `cursor`, `spaceman run list` has `--cursor` and `--all`, and a space's **Run history** has **Show older runs**. Without a cursor the answer is what it was: the newest runs and every live one.
+- Agents can hand a file (a screenshot, a report) to whoever filed the request: `spaceman_requester_file_share` hands over one attachment for a task, and the task and the inbox items linked to it list it in `requester_files`. Nothing is handed over without this step. Control, or anyone with `queue:write` through `DELETE /spaces/{space_id}/tasks/{task_id}/requester-files/{attachment_id}`, takes a file back; both are audited. A handed-over file is kept at least 30 days, whatever shorter attachment retention the space has. It is on in every space (ADR-0132). Central applies migration 0103, which is forward-only.
+- The permission `attachment:read_own` lets a narrowed API token read only the files handed over for the inbox items it filed; every other attachment is not found. Existing narrowed tokens don't get it: issue a new token with it, which doesn't see the items of the old one.
 
 ### Changed
 
+- **Stricter check of attachment references (security-relevant, ADR-0132).** A caller without `attachment:read` can put only files it uploaded itself, with the same API token, and files handed over for the inbox items it filed in `attachment_ids` of inbox items, tasks, messages and human actions; any other ID is refused like an unknown one. Files uploaded before this release don't count as its own: upload them again. Nothing changes for callers with `attachment:read`, which every whole role includes, or for agents.
 - The admin MCP's `list_runs` pages through the API, so it reaches runs older than the newest 500. It still returns 20 rows by default; the live runs older than those come on top of the first page, `limit` goes up to 500 instead of 100, and the answer no longer has `total` or `total_at_least`.
 - Central sums up the recordings it refuses for runs it has no record of (those of a purged space) in one warning per node connection, with their number and space IDs, instead of one warning for each. A refused run that exists is still warned about, now with the run and space IDs.
 

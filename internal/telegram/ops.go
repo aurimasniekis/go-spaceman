@@ -270,6 +270,7 @@ var Ops = map[string]api.TelegramClass{
 	"resolve-memory-conflict":       api.TelegramExcluded,
 	"resolve-quarantine":            api.TelegramExcluded,
 	"resolve-task-blocker":          api.TelegramExcluded,
+	"take-back-requester-file":      api.TelegramExcluded,
 	"resume-limit-wait":             api.TelegramExcluded,
 	"resume-task":                   api.TelegramExcluded,
 	"revoke-approval":               api.TelegramExcluded,

@@ -88,8 +88,10 @@ var (
 	ApprovalPolicyRead  = perm("approval_policy", "read")
 	ApprovalPolicyWrite = global("approval_policy", "write") // which operations need approval
 
-	AttachmentRead  = perm("attachment", "read")
-	AttachmentWrite = perm("attachment", "write")
+	AttachmentRead = perm("attachment", "read")
+	// AttachmentReadOwn reads only the files handed over (ADR-0132) for the inbox items the principal's API token filed.
+	AttachmentReadOwn = perm("attachment", "read_own")
+	AttachmentWrite   = perm("attachment", "write")
 
 	SubscriptionRead  = perm("subscription", "read")
 	SubscriptionWrite = perm("subscription", "write")
@@ -161,7 +163,7 @@ var (
 // catalog lists every permission of the catalog above, so a permission can be named in a scoped grant (ADR-0117).
 // TestCatalogListsEveryPermission keeps it complete.
 var catalog = []Permission{
-	SpaceRead, SpaceWrite, SpaceCreate, SpacePurge, SpaceMove, SpaceExport, NodeRead, NodeWrite, NodeEnroll, RunRead, RunControl, RunDiag, TerminalWatch, TerminalTakeover, RecordingRead, RecordingDelete, InboxRead, InboxWrite, InboxReadOwn, QueueRead, QueueReadOwn, QueueWrite, MessageRead, MessageWrite, HumanRead, HumanRespond, ApprovalDecide, ApprovalPolicyRead, ApprovalPolicyWrite, AttachmentRead, AttachmentWrite, SubscriptionRead, SubscriptionWrite, ReplayExecute, KBRead, KBWrite, MemoryRead, MemoryWrite, SpaceConfigRead, SpaceConfigWrite, RetentionWrite, RoleRenameAdmin, TelegramGroupWrite, InquiryAsk, InquiryReadOwn, InquiryRead, InquiryConfigure, InquiryReview, XSpaceRead, XSpaceWrite, SecretWrite, TemplateRead, TemplateWrite, HumanTypePermissionWrite, HumanTypeRead, HumanTypeWrite, PromptRead, PromptWrite, MCPRead, MCPWrite, SkillRead, SkillWrite, AccountRead, AccountWrite, ConnectionRead, ConnectionWrite, UserRead, UserWrite, TokenAdmin, AuditRead, BackupRun, SystemRead, SystemWrite,
+	SpaceRead, SpaceWrite, SpaceCreate, SpacePurge, SpaceMove, SpaceExport, NodeRead, NodeWrite, NodeEnroll, RunRead, RunControl, RunDiag, TerminalWatch, TerminalTakeover, RecordingRead, RecordingDelete, InboxRead, InboxWrite, InboxReadOwn, QueueRead, QueueReadOwn, QueueWrite, MessageRead, MessageWrite, HumanRead, HumanRespond, ApprovalDecide, ApprovalPolicyRead, ApprovalPolicyWrite, AttachmentRead, AttachmentReadOwn, AttachmentWrite, SubscriptionRead, SubscriptionWrite, ReplayExecute, KBRead, KBWrite, MemoryRead, MemoryWrite, SpaceConfigRead, SpaceConfigWrite, RetentionWrite, RoleRenameAdmin, TelegramGroupWrite, InquiryAsk, InquiryReadOwn, InquiryRead, InquiryConfigure, InquiryReview, XSpaceRead, XSpaceWrite, SecretWrite, TemplateRead, TemplateWrite, HumanTypePermissionWrite, HumanTypeRead, HumanTypeWrite, PromptRead, PromptWrite, MCPRead, MCPWrite, SkillRead, SkillWrite, AccountRead, AccountWrite, ConnectionRead, ConnectionWrite, UserRead, UserWrite, TokenAdmin, AuditRead, BackupRun, SystemRead, SystemWrite,
 }
 
 // PermissionByName returns the catalog permission named "object:action" (as Permission.String renders it).
@@ -224,7 +226,7 @@ func ScopePermissions(r Role, domain string, names []string) ([]string, error) {
 // rolePermissions defines what each role may do; stronger roles include the weaker roles' permissions.
 var rolePermissions = map[Role][]Permission{
 	RoleViewer: {
-		SpaceRead, RunRead, InboxRead, InboxReadOwn, QueueRead, QueueReadOwn, MessageRead, HumanRead, AttachmentRead, SubscriptionRead, KBRead,
+		SpaceRead, RunRead, InboxRead, InboxReadOwn, QueueRead, QueueReadOwn, MessageRead, HumanRead, AttachmentRead, AttachmentReadOwn, SubscriptionRead, KBRead,
 		MemoryRead, SpaceConfigRead, TemplateRead, HumanTypeRead, PromptRead, MCPRead, SkillRead, NodeRead, ApprovalPolicyRead, XSpaceRead,
 		InquiryReadOwn,
 	},

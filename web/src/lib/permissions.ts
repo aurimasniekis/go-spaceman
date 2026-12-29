@@ -36,6 +36,7 @@ const CATALOG: [name: string, role: Role, globalOnly?: true][] = [
   ['approval_policy:read', 'viewer'],
   ['approval_policy:write', 'admin', true],
   ['attachment:read', 'viewer'],
+  ['attachment:read_own', 'viewer'],
   ['attachment:write', 'operator'],
   ['subscription:read', 'viewer'],
   ['subscription:write', 'operator'],

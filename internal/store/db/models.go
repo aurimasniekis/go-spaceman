@@ -135,14 +135,15 @@ type ApprovalPolicy struct {
 }
 
 type Attachment struct {
-	ID         string
-	SpaceID    string
-	Sha256     string
-	Size       int64
-	Mime       string
-	Name       string
-	UploadedBy string
-	CreatedAt  int64
+	ID              string
+	SpaceID         string
+	Sha256          string
+	Size            int64
+	Mime            string
+	Name            string
+	UploadedBy      string
+	CreatedAt       int64
+	UploadedTokenID sql.NullString
 }
 
 type AttachmentRef struct {
@@ -1361,6 +1362,16 @@ type Relocation struct {
 	UpdatedAt        int64
 	FinishedAt       sql.NullInt64
 	IgnoredAsked     string
+}
+
+type RequesterFile struct {
+	TaskID       string
+	AttachmentID string
+	Caption      string
+	HandedOverBy string
+	HandedOverAt int64
+	TakenBackBy  string
+	TakenBackAt  sql.NullInt64
 }
 
 type RestoredSpace struct {

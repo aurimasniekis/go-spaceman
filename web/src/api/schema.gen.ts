@@ -2383,7 +2383,7 @@ export interface paths {
         put?: never;
         /**
          * Upload an attachment
-         * @description A multipart form with one `file` field. The media type is sniffed from the content. Reference the returned `uri` (or `id`) from the item that uses it; unreferenced uploads are removed after 24 hours.
+         * @description A multipart form with one `file` field. The media type is sniffed from the content. Reference the returned `uri` (or `id`) from the item that uses it; unreferenced uploads are removed after 24 hours. A caller without attachment:read can reference only what it uploaded itself, with the same API token, and files handed over for the inbox items it filed.
          */
         post: operations["upload-attachment"];
         delete?: never;
@@ -2399,7 +2399,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Attachment metadata */
+        /**
+         * Attachment metadata
+         * @description The content is at the returned url. An API token with attachment:read_own instead of attachment:read gets only a file handed over for an inbox item it filed (requester_files), metadata and content; any other is not found.
+         */
         get: operations["get-attachment"];
         put?: never;
         post?: never;
@@ -4711,6 +4714,26 @@ export interface paths {
          */
         post: operations["move-task"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/spaces/{space_id}/tasks/{task_id}/requester-files/{attachment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Take back a file handed to the requester
+         * @description The file leaves the task's and its inbox items' requester_files, and API tokens with attachment:read_own can no longer read it. The attachment stays in the space, and what was downloaded stays downloaded. Only control can hand the same file over for the task again.
+         */
+        delete: operations["take-back-requester-file"];
         options?: never;
         head?: never;
         patch?: never;
@@ -10145,6 +10168,8 @@ export interface components {
             payload_ref?: string;
             /** Format: date-time */
             received_at: string;
+            /** @description Files an agent handed to the requester, for the task this item is linked to now. Not the files the item was created with (attachments), and not in the list */
+            requester_files?: components["schemas"]["RequesterfilesFile"][];
             /** @description The authenticated source: a user, run, subscription or space ID */
             source_id?: string;
             /** @enum {string} */
@@ -12868,6 +12893,8 @@ export interface components {
             preemptions: number;
             /** @enum {string} */
             priority: "low" | "normal" | "high" | "urgent";
+            /** @description Files an agent handed to the requester of this task. Not the files the task was created with (attachments) */
+            requester_files?: components["schemas"]["RequesterfilesFile"][];
             result?: string;
             space_id: string;
             /** Format: date-time */
@@ -13264,6 +13291,21 @@ export interface components {
             url: string;
             /** Format: int64 */
             version: number;
+        };
+        RequesterfilesFile: {
+            attachment_id: string;
+            /** @description The agent's note on the file (plain text, untrusted) */
+            caption?: string;
+            /** Format: date-time */
+            handed_over_at: string;
+            /** @description Media type sniffed from the content */
+            mime: string;
+            name: string;
+            sha256: string;
+            /** Format: int64 */
+            size: number;
+            /** @description The task it was handed over for */
+            task_id: string;
         };
         "Reset-passwordRequest": {
             /**
@@ -26446,6 +26488,37 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["QueueTask"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "take-back-requester-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                space_id: string;
+                task_id: string;
+                attachment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

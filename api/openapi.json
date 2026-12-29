@@ -10953,6 +10953,13 @@
             "format": "date-time",
             "type": "string"
           },
+          "requester_files": {
+            "description": "Files an agent handed to the requester, for the task this item is linked to now. Not the files the item was created with (attachments), and not in the list",
+            "items": {
+              "$ref": "#/components/schemas/RequesterfilesFile"
+            },
+            "type": "array"
+          },
           "source_id": {
             "description": "The authenticated source: a user, run, subscription or space ID",
             "type": "string"
@@ -18120,6 +18127,13 @@
             ],
             "type": "string"
           },
+          "requester_files": {
+            "description": "Files an agent handed to the requester of this task. Not the files the task was created with (attachments)",
+            "items": {
+              "$ref": "#/components/schemas/RequesterfilesFile"
+            },
+            "type": "array"
+          },
           "result": {
             "type": "string"
           },
@@ -19116,6 +19130,50 @@
           "created_by",
           "updated_at",
           "updated_by"
+        ],
+        "type": "object"
+      },
+      "RequesterfilesFile": {
+        "additionalProperties": false,
+        "properties": {
+          "attachment_id": {
+            "type": "string"
+          },
+          "caption": {
+            "description": "The agent's note on the file (plain text, untrusted)",
+            "type": "string"
+          },
+          "handed_over_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "mime": {
+            "description": "Media type sniffed from the content",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "task_id": {
+            "description": "The task it was handed over for",
+            "type": "string"
+          }
+        },
+        "required": [
+          "attachment_id",
+          "task_id",
+          "name",
+          "size",
+          "mime",
+          "sha256",
+          "handed_over_at"
         ],
         "type": "object"
       },
@@ -32659,7 +32717,7 @@
     },
     "/spaces/{space_id}/attachments": {
       "post": {
-        "description": "A multipart form with one `file` field. The media type is sniffed from the content. Reference the returned `uri` (or `id`) from the item that uses it; unreferenced uploads are removed after 24 hours.",
+        "description": "A multipart form with one `file` field. The media type is sniffed from the content. Reference the returned `uri` (or `id`) from the item that uses it; unreferenced uploads are removed after 24 hours. A caller without attachment:read can reference only what it uploaded itself, with the same API token, and files handed over for the inbox items it filed.",
         "operationId": "upload-attachment",
         "parameters": [
           {
@@ -32736,6 +32794,7 @@
     },
     "/spaces/{space_id}/attachments/{attachment_id}": {
       "get": {
+        "description": "The content is at the returned url. An API token with attachment:read_own instead of attachment:read gets only a file handed over for an inbox item it filed (requester_files), metadata and content; any other is not found.",
         "operationId": "get-attachment",
         "parameters": [
           {
@@ -41747,6 +41806,60 @@
           }
         },
         "summary": "Place a task in the queue",
+        "tags": [
+          "queue"
+        ]
+      }
+    },
+    "/spaces/{space_id}/tasks/{task_id}/requester-files/{attachment_id}": {
+      "delete": {
+        "description": "The file leaves the task's and its inbox items' requester_files, and API tokens with attachment:read_own can no longer read it. The attachment stays in the space, and what was downloaded stays downloaded. Only control can hand the same file over for the task again.",
+        "operationId": "take-back-requester-file",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "attachment_id",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Take back a file handed to the requester",
         "tags": [
           "queue"
         ]

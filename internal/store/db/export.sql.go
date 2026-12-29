@@ -62,7 +62,7 @@ func (q *Queries) ExportAttachmentStats(ctx context.Context, spaceID string) (Ex
 }
 
 const exportAttachments = `-- name: ExportAttachments :many
-SELECT id, space_id, sha256, size, mime, name, uploaded_by, created_at FROM attachments WHERE space_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3
+SELECT id, space_id, sha256, size, mime, name, uploaded_by, created_at, uploaded_token_id FROM attachments WHERE space_id = ?1 AND id > ?2 ORDER BY id LIMIT ?3
 `
 
 type ExportAttachmentsParams struct {
@@ -89,6 +89,7 @@ func (q *Queries) ExportAttachments(ctx context.Context, arg ExportAttachmentsPa
 			&i.Name,
 			&i.UploadedBy,
 			&i.CreatedAt,
+			&i.UploadedTokenID,
 		); err != nil {
 			return nil, err
 		}
@@ -463,6 +464,42 @@ func (q *Queries) ExportMessages(ctx context.Context, arg ExportMessagesParams) 
 			&i.DeliverAt,
 			&i.RoutedFrom,
 			&i.RouteReason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const exportRequesterFiles = `-- name: ExportRequesterFiles :many
+SELECT f.task_id, f.attachment_id, f.caption, f.handed_over_by, f.handed_over_at, f.taken_back_by, f.taken_back_at FROM requester_files f JOIN attachments a ON a.id = f.attachment_id WHERE a.space_id = ?1
+ORDER BY f.task_id, f.attachment_id
+`
+
+func (q *Queries) ExportRequesterFiles(ctx context.Context, spaceID string) ([]RequesterFile, error) {
+	rows, err := q.db.QueryContext(ctx, exportRequesterFiles, spaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RequesterFile{}
+	for rows.Next() {
+		var i RequesterFile
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.AttachmentID,
+			&i.Caption,
+			&i.HandedOverBy,
+			&i.HandedOverAt,
+			&i.TakenBackBy,
+			&i.TakenBackAt,
 		); err != nil {
 			return nil, err
 		}

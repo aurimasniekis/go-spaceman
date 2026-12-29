@@ -268,6 +268,13 @@ func (svc *Service) Write(ctx context.Context, w io.Writer, actor audit.Actor, s
 		if err := writeAll(a, "attachment_refs.jsonl", refs); err != nil {
 			return err
 		}
+		handed, err := q.ExportRequesterFiles(ctx, spaceID)
+		if err != nil {
+			return err
+		}
+		if err := writeAll(a, "requester_files.jsonl", handed); err != nil {
+			return err
+		}
 		var atts []db.Attachment
 		if err := writeRows(a, "attachments.jsonl", &m.Counts.Attachments, func(after string) ([]db.Attachment, error) {
 			rows, err := q.ExportAttachments(ctx, db.ExportAttachmentsParams{SpaceID: spaceID, AfterID: after, Lim: page})
@@ -460,6 +467,7 @@ Layout
   messages.jsonl           messages between agents, control and operators
   inquiries.jsonl          who asked inquiries, when and how they ended; their questions and answers are not exported
   attachments.jsonl        attachment metadata; attachment_refs.jsonl says which item uses which
+  requester_files.jsonl    attachments handed to the requester of a task, those taken back included
   attachments/<id>         attachment content
 
 Times are Unix microseconds (UTC). Bodies and attachments are untrusted content as SpaceMan received it.
