@@ -77,14 +77,14 @@ Do or know this first:
   `limits.worktree_retention_days` is set, the daily passes after the upgrade can now remove such finished worktrees.
   The node's checks before a removal are unchanged. To keep them all, set the limit to 0 before you upgrade.
 - **A service that files inbox items and wants the handed-over files needs a new token with `attachment:write` and
-  `attachment:read_own`** ([narrowed grants](/operators/access#narrowed-grants-and-own-item-reads)). Existing narrowed
+  `attachment:read_own`** ([narrowed grants](/operators/access#narrowed-grants-and-own-item-reads)). The two come in addition to the permissions the token already has (`inbox:write`, `inbox:read_own`, `queue:read_own`). Existing narrowed
   tokens don't get the new permission. Own-only reads belong to the token that filed the item, so the old token should
   finish its open items: the new one does not see them.
 - **A narrowed token without `attachment:read` can now refer only to files it uploaded itself or may read.** Uploads
   from before the upgrade count as nobody's own, so such a token has to upload a file again before it refers to it.
   Tokens with a whole role, and agents, are not affected.
 - **Agents can hand files to the requester in every space.** There is no switch and no approval step: what an agent hands
-  over can be seen outside the space ([Files for the requester](/guide/agent-tools#files-for-the-requester)).
+  over can be seen outside the space ([Files for the requester](/guide/agent-tools#files-for-the-requester)). An agent session already running during the upgrade gets the new file tools only when its session next starts.
 - **Creating a task from an inbox item** (`from_inbox_item`) now needs read access to the item. Only narrowed tokens can
   notice.
 
