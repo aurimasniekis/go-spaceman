@@ -488,7 +488,8 @@ func TestInterruptedTurnIsGivenUp(t *testing.T) {
 	e.want(e.look(), "working", proto.StatusKindHooks, 1)
 }
 
-// An interrupt between a Stop and the word that the run waits keeps what the Stop said about background work.
+// An interrupt between a Stop and the word that the run waits keeps what the Stop said about a background shell, but not
+// about a background agent: the interrupt stops that one.
 func TestInterruptAfterStopKeepsBackgroundWork(t *testing.T) {
 	t.Run("shell", func(t *testing.T) {
 		e := newTurnEnv(t, "worker")
@@ -502,8 +503,8 @@ func TestInterruptAfterStopKeepsBackgroundWork(t *testing.T) {
 		e.event(0, harness.TurnPrompt)
 		e.hook(time.Minute, harness.TurnEvent{Event: harness.TurnStop, Background: true, Agents: true}, "")
 		e.command(proto.CmdInterrupt)
-		e.clk.Advance(time.Hour)
-		e.want(e.look(), "working", proto.StatusKindHooks, 0)
+		e.clk.Advance(turnLost)
+		e.want(e.look(), "", "", 1)
 	})
 }
 
@@ -532,6 +533,16 @@ func TestToolCallEndsIdleWithoutStop(t *testing.T) {
 	e := newTurnEnv(t, "worker")
 	e.event(0, harness.TurnPrompt)
 	e.want(e.event(time.Minute, harness.TurnIdle), "done", "", 1)
+	e.want(e.tool("spaceman_messages"), "working", proto.StatusKindHooks, 1)
+}
+
+// The window after an interrupt is for a turn in doubt: a run that has said that it waits since then works again at once.
+func TestToolCallEndsIdleRightAfterInterrupt(t *testing.T) {
+	e := newTurnEnv(t, "worker")
+	e.event(0, harness.TurnPrompt)
+	e.event(time.Minute, harness.TurnStop)
+	e.command(proto.CmdInterrupt)
+	e.want(e.event(time.Second, harness.TurnIdle), "done", "", 1)
 	e.want(e.tool("spaceman_messages"), "working", proto.StatusKindHooks, 1)
 }
 

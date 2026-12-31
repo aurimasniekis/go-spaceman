@@ -211,7 +211,9 @@ func (a *Agent) turnCut(ctx context.Context, runID string, at time.Time) {
 	s, ok := a.loadTurnState(runID)
 	ok = ok && !s.Native && s.Open && !s.Prompt.After(at)
 	if ok {
-		s.Stop = a.now() // what a Stop said about background work still holds
+		// What a Stop said about a background shell still holds. A background agent counts no more: the interrupt of a run
+		// without a status is Ctrl+C, which stops it without a hook.
+		s.Stop, s.Agents = a.now(), false
 		s.Cut = s.Stop
 		a.saveTurnState(runID, s)
 	}

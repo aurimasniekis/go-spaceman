@@ -1418,6 +1418,7 @@ a later answer (2.1.317).
 | that shell ends and Claude Code starts a turn by itself | `UserPromptSubmit`, `Stop`, `idle_prompt` |
 | text typed in the middle of a turn | `UserPromptSubmit` when it is typed, none when its own turn starts |
 | Esc or Ctrl+C in the middle of a turn | none in the 30 s after it |
+| Ctrl+C after a `Stop`, while a background agent runs (2026-12-31) | the agent stops ("Background agents stopped"); none in the 67 s and 147 s watched, with the idle notification after 5 s |
 | started without a prompt | `SessionStart` only, no `idle_prompt` |
 | every request fails with 400 | `StopFailure` (`error: unknown`), then `idle_prompt` |
 | Esc pressed after the turn ended | no `idle_prompt` |

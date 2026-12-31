@@ -11771,8 +11771,10 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      minutes, the run has no status again and point 7 applies. Not while a background agent runs or a usage limit is open:
      Claude Code says nothing then. An interrupted turn fires no hook at all (checked live). So an interrupt the node
      delivers counts as a `Stop` here, and so does the end of a takeover in which the operator typed something, unless a
-     prompt came after it. What an earlier `Stop` said about background tasks still holds then. A tool call that reaches the
-     node agent within 5 seconds of that was sent before it and doesn't show that the turn goes on.
+     prompt came after it. What an earlier `Stop` said about background shells still holds then. A background agent counts no
+     more, so the 5 minutes apply: Ctrl+C, which interrupts a run without a status, stops it and fires no hook. A tool call
+     that reaches the node agent within 5 seconds of the interrupt, or of the takeover's end, may have been sent before what
+     cut the turn off, and doesn't show that the turn goes on.
   5. **Input.** With a status from the hooks, gated input (notices, reminders) is typed only at the prompt, **never in a
      turn, also with `notice_while_working` on**: herdr-core can't refuse it when a permission dialog is open, because it knows
      no status. An older central doesn't try either, since it queues nothing into a status kind. The takeover and dialog
