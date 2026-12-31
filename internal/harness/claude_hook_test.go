@@ -17,7 +17,18 @@ import (
 
 // spacemanHooks is the hooks key a run gets from SpaceMan when its profile has none (ADR-0068).
 func spacemanHooks() map[string]any {
+	turn := func(event, matcher string, timeout int) []any {
+		g := map[string]any{"hooks": []any{map[string]any{"type": "command", "timeout": timeout,
+			"command": "'/opt/spaceman/spaceman-agent' hook turn --event " + event + " --run 'run_1' --socket '/run/sm/bridge.sock' >/dev/null 2>&1 || true"}}}
+		if matcher != "" {
+			g["matcher"] = matcher
+		}
+		return []any{g}
+	}
 	return map[string]any{
+		"UserPromptSubmit": turn("prompt", "", 5),
+		"Stop":             turn("stop", "", 5),
+		"Notification":     turn("idle", "idle_prompt", 30),
 		"PermissionRequest": []any{map[string]any{"matcher": "*", "hooks": []any{map[string]any{
 			"type": "command", "command": ClaudePermissionHookCommand("/opt/spaceman/spaceman-agent"), "timeout": 30,
 		}}}},
@@ -87,7 +98,8 @@ func TestClaudePreventsPermissionDialogs(t *testing.T) {
 		}
 		own = l.OwnJSON[cfgSettings]
 		wantHooks := map[string]any{"PermissionRequest": []any{operatorHook, ours}, "PreToolUse": []any{guard},
-			"StopFailure": spacemanHooks()["StopFailure"]}
+			"StopFailure": spacemanHooks()["StopFailure"], "UserPromptSubmit": spacemanHooks()["UserPromptSubmit"],
+			"Stop": spacemanHooks()["Stop"], "Notification": spacemanHooks()["Notification"]}
 		if !reflect.DeepEqual(own["hooks"], wantHooks) {
 			t.Fatalf("%s: hooks %v", kind, own["hooks"])
 		}

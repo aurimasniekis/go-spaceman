@@ -483,15 +483,16 @@ func (a *Agent) dialogCheck(ctx context.Context, runID string) {
 			first = firstReadDone
 			return
 		}
-		if p.Status.State != "" {
-			// The program reports a status, so it is past its startup dialogs: what looks like one is not answered.
+		if p.Status.State != "" || a.turnPrompted(runID) {
+			// The program reports a status, or got its prompt, so it is past its startup dialogs: what looks like one is not
+			// answered.
 			res.Kind, res.Signal = dialog.Unknown, dialog.SignalWithheld
 			a.dialogFlag(ctx, row, res)
 			first = firstReadDone
 			return
 		}
 		a.dialogClearLocked(ctx, row)
-		if a.takenOver(runID) { // an operator took the terminal over while the screen was read
+		if a.takenOver(runID) || a.turnPrompted(runID) { // an operator took the terminal over, or a prompt came, meanwhile
 			return
 		}
 		if err := scr.Keys(ctx, row.TerminalID, res.Keys); err != nil {
@@ -626,7 +627,12 @@ func (a *Agent) dialogObserved(ctx context.Context, prev, row runRow) {
 	if !a.dialogBlocked(row.RunID) {
 		return
 	}
-	if row.Status == "working" && row.StatusKind != runner.KindBackground || row.Turn != prev.Turn && prev.RunID != "" || ended(row.State) {
+	works := row.Status == "working" && row.StatusKind != runner.KindBackground
+	if row.StatusKind == proto.StatusKindHooks {
+		// The hooks don't say that a turn still works, only that one started after the run waited at its prompt.
+		works = prev.Status != "" && prev.Status != "working"
+	}
+	if works || row.Turn != prev.Turn && prev.RunID != "" || ended(row.State) {
 		a.dialogClear(ctx, row)
 	}
 }

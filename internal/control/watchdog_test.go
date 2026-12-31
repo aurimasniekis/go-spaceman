@@ -93,7 +93,10 @@ func TestWatchdogGuards(t *testing.T) {
 		{"blocked although kind background", wdN, func(o *observation) {
 			o.Control.Status, o.Control.StatusKind = "blocked", proto.StatusKindBackground
 		}, guardHuman},
-		{"no status reported", wdN, func(o *observation) { o.Control.Status = "" }, guardBusy},
+		{"no status reported", wdN, func(o *observation) { o.Control.Status = "" }, guardNoStatus},
+		{"in a turn known from its hooks", wdN, func(o *observation) {
+			o.WhileWorking, o.Control.Harness, o.Control.Status, o.Control.StatusKind = true, "claude-code", "working", proto.StatusKindHooks
+		}, guardBusy},
 		{"tool call running", wdN, func(o *observation) { o.Act.inflight = 1 }, guardBusy},
 		{"nothing waits", wdN, func(o *observation) { o.Unacked = nil }, guardNoBacklog},
 		{"message too new", wdN, func(o *observation) { o.Unacked = []time.Time{ago(10 * time.Minute)} }, guardNoBacklog},
@@ -136,7 +139,7 @@ func TestWatchdogGuards(t *testing.T) {
 		{"on, working with a kind", true, "claude-code", "working", "permission", guardBusy},
 		{"on, blocked permission", true, "claude-code", "blocked", "permission", guardHuman},
 		{"on, blocked dialog", true, "claude-code", "blocked", proto.StatusKindDialog, guardHuman},
-		{"on, no status", true, "claude-code", "", "", guardBusy},
+		{"on, no status", true, "claude-code", "", "", guardNoStatus},
 	} {
 		o := stalled()
 		o.WhileWorking = tc.on
@@ -483,6 +486,9 @@ func newWDEnv(t *testing.T) *wdEnv {
 	e.w.spaces = func(context.Context) ([]string, error) { return []string{"spc_a"}, nil }
 	e.w.turnOf = func(context.Context, string) (int64, bool) { return e.o.Control.Turn, true }
 	e.w.limited = func(context.Context, string) {}
+	// The check of runs without a status has no limit to turn it off, so it reads the runs at each pass.
+	e.w.workers = func(context.Context, string) ([]*fleet.Run, map[string]*queue.Task, error) { return nil, nil, nil }
+	e.w.waits = func(context.Context, string, string) (workerWait, error) { return workerWait{}, nil }
 	e.w.observe = func(context.Context, string) (observation, error) {
 		o := e.o
 		c := *e.o.Control

@@ -180,7 +180,12 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 			a.ack(ctx, c, proto.AckRejected, proto.RefusedInquiry)
 			return
 		} else if err == nil && r.TerminalID != "" {
-			if _, err := a.o.Runner.Interrupt(ctx, r.TerminalID); err != nil {
+			at := a.now()
+			_, err := a.o.Runner.Interrupt(ctx, r.TerminalID)
+			if err == nil || errors.Is(err, runner.ErrUncertain) {
+				a.turnCut(ctx, c.RunID, at)
+			}
+			if err != nil {
 				reason := proto.RefusedInterruptFailed
 				switch {
 				case errors.Is(err, runner.ErrUncertain):
@@ -212,29 +217,14 @@ func (a *Agent) command(ctx context.Context, c proto.Command) {
 			refuse(proto.RefusedInquiry)
 			return
 		}
-		// Automated input is paused while an operator has taken over the terminal (SM-UI-004).
-		if a.takenOver(c.RunID) {
-			refuse(proto.RefusedTakenOver)
-			return
-		}
-		// A program found running at agent start may show a dialog nobody has seen yet: safe input waits, queued at central,
-		// until its screen was read once. Asked before the flag: the first read sets the flag before it ends the wait, so
-		// this order can't miss both.
-		if !p.Force {
-			a.dialogAdoptUnlisted(r)
-		}
-		unread := !p.Force && a.dialogUnread(c.RunID)
-		// Safe input never goes into a dialog the run is flagged at (ADR-0102): it would answer it.
-		if !p.Force && a.dialogBlocked(c.RunID) {
-			refuse(proto.RefusedDialog)
-			return
-		}
-		if unread {
-			refuse(proto.RefusedUnread)
-			return
-		}
-		// Under the instance's input gate: a fast-forward of its memory checkout (ADR-0094) finishes first.
-		if err := a.mem.deliverInput(r, func() error { return a.o.Runner.Send(ctx, r.TerminalID, p.Text, inputGate(p)) }); err != nil {
+		// Under the instance's input gate: a fast-forward of its memory checkout (ADR-0094) finishes first. That can take a
+		// while, so what refuses input is asked after it, right before the text is typed.
+		if err := a.mem.deliverInput(r, func() error { return a.typeInput(ctx, r, p) }); err != nil {
+			var no inputRefused
+			if errors.As(err, &no) {
+				refuse(string(no))
+				return
+			}
 			reason := proto.RefusedSendFailed
 			switch {
 			case errors.Is(err, runner.ErrBusy):
@@ -1052,6 +1042,12 @@ func (a *Agent) wrap(helper, runDir string, l harness.Launch) []string {
 
 // observe updates a run from the runner's view of its process.
 func (a *Agent) observe(ctx context.Context, row runRow, p runner.Process, adopted bool) {
+	a.observeUnless(ctx, row, p, adopted, nil)
+}
+
+// observeUnless is observe, dropped when stale says so. It is asked under the run's observe lock, so nothing is recorded
+// between its answer and the write.
+func (a *Agent) observeUnless(ctx context.Context, row runRow, p runner.Process, adopted bool, stale func() bool) {
 	row.TerminalID, row.CoreID, row.Identity, row.PID = p.ID, p.CoreID, p.Identity(), p.PID
 	row.Adopted = row.Adopted || adopted
 	row.Status, row.StatusKind, row.Turn = p.Status.State, p.Status.Kind, p.Turn
@@ -1081,6 +1077,10 @@ func (a *Agent) observe(ctx context.Context, row runRow, p runner.Process, adopt
 	// stop's) exactly one sees the run end and runs its end work. (Not the run's own lock: a launch and adopt call
 	// observe while holding it.)
 	unlockObs := a.observeLock(row.RunID)
+	if stale != nil && stale() {
+		unlockObs()
+		return
+	}
 	prev, _ := a.j.getRun(ctx, row.RunID)
 	if ended(prev.State) && !ended(row.State) {
 		// A stale snapshot (taken before the run ended): never move an ended row back, or its later end would run the
@@ -1088,6 +1088,7 @@ func (a *Agent) observe(ctx context.Context, row runRow, p runner.Process, adopt
 		unlockObs()
 		return
 	}
+	turnStopped := a.turnStatus(ctx, &row, prev, p)
 	if row.SessionID == "" {
 		row.SessionID = cmp.Or(prev.SessionID, session) // a concurrent observe may have found it first
 	}
@@ -1100,7 +1101,7 @@ func (a *Agent) observe(ctx context.Context, row runRow, p runner.Process, adopt
 	_ = a.j.updateRun(ctx, row)
 	unlockObs()
 	if row.Status == "working" {
-		a.failureEnded(row.RunID, prev.Status != "working")
+		a.failureEnded(row.RunID, prev.Status != "working" && !turnStopped)
 	}
 	a.dialogObserved(ctx, prev, row)
 	if ended(row.State) && !ended(prev.State) && row.Harness == harness.KindClaude {
@@ -1754,6 +1755,43 @@ func sendFailure(err error) string {
 }
 
 var reErrorKind = regexp.MustCompile(`^[a-z_]{1,40}$`)
+
+// inputRefused is why the node itself refuses an input: one of the fixed proto.Refused* texts.
+type inputRefused string
+
+func (r inputRefused) Error() string { return string(r) }
+
+// typeInput types a run.input into the run's terminal unless something forbids it now. It is the one place that types for
+// central, so nothing may wait between its checks and the send.
+func (a *Agent) typeInput(ctx context.Context, r runRow, p proto.InputPayload) error {
+	// Automated input is paused while an operator has taken over the terminal (SM-UI-004).
+	if a.takenOver(r.RunID) {
+		return inputRefused(proto.RefusedTakenOver)
+	}
+	gate := inputGate(p)
+	if !p.Force {
+		// A program found running at agent start may show a dialog nobody has seen yet: safe input waits, queued at central,
+		// until its screen was read once. Asked before the flag: the first read sets the flag before it ends the wait, so
+		// this order can't miss both.
+		a.dialogAdoptUnlisted(r)
+		unread := a.dialogUnread(r.RunID)
+		// Safe input never goes into a dialog the run is flagged at (ADR-0102): it would answer it.
+		if a.dialogBlocked(r.RunID) {
+			return inputRefused(proto.RefusedDialog)
+		}
+		if unread {
+			return inputRefused(proto.RefusedUnread)
+		}
+		if byHooks, takes := a.turnInput(r); byHooks {
+			// The core knows no status to check, so the hooks decide, and only a run at its prompt takes input (ADR-0133).
+			if !takes {
+				return inputRefused(proto.RefusedBusy)
+			}
+			gate = runner.GateUnreported
+		}
+	}
+	return a.o.Runner.Send(ctx, r.TerminalID, p.Text, gate)
+}
 
 // inputGate is how a run.input command is gated: forced input (an operator's) types at once, a notice waits for a
 // program that takes it, and one marked Working may also be queued into a Claude Code turn (ADR-0110).

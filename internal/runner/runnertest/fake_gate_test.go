@@ -35,7 +35,7 @@ func TestSendGate(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.SetStatusReport(p.ID, tc.s)
-			for gate, want := range map[runner.Gate]bool{runner.GateIdle: tc.idle, runner.GateQueued: tc.queued} {
+			for gate, want := range map[runner.Gate]bool{runner.GateIdle: tc.idle, runner.GateQueued: tc.queued, runner.GateUnreported: tc.s.State == ""} {
 				err := f.Send(context.Background(), p.ID, "x", gate)
 				if want && err != nil || !want && !errors.Is(err, runner.ErrBusy) {
 					t.Errorf("gate %d: %v, want typed %v", gate, err, want)

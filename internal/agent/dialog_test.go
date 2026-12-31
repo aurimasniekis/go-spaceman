@@ -450,6 +450,16 @@ func TestDialogNotAnsweredAtTheIdlePrompt(t *testing.T) {
 			t.Fatalf("run.dialog %+v", ds)
 		}
 	})
+	t.Run("known dialog after the hooks told of a prompt", func(t *testing.T) {
+		e := newDialogEnv(t, nil)
+		e.a.turnEvent(context.Background(), getRun(t, e.a, e.run), harness.TurnEvent{Event: harness.TurnPrompt}, "")
+		e.show(fixture(t, "claude-2.1.328-code-mode.txt"))
+		waitFor(t, "flagged", func() bool { return len(e.dialogs()) > 0 })
+		quiet()
+		if got, ds := e.f.KeysPressed(e.term), e.dialogs(); len(got) != 0 || len(ds) != 1 || ds[0].Signal != dialog.SignalWithheld {
+			t.Fatalf("keys %v, dialogs %+v", got, ds)
+		}
+	})
 }
 
 // A flagged run's screen is read again even when it stays quiet: a flag whose dialog went away without output ends,

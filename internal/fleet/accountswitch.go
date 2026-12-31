@@ -891,11 +891,12 @@ func resumableSession(ctx context.Context, q *db.Queries, r db.Run) (string, err
 
 // interruptedSession is the session a run resumes that SpaceMan or a restart of the node's agent stopped, maybe in the
 // middle of a turn: resumableSession's or, before the run's first finished turn, the run's own once its program had
-// reported a status. A worker does its whole task in its first turn, and the harness saves the conversation as it goes, not at
-// the turn's end. A program that never reported one never got to its prompt, so there is no conversation. If the session
-// can't be resumed after all, the resumed run ends at once and starts over in a fresh one (resumeFailedTx).
+// reported a status or its model had called a tool (Worked: some programs never report a status, ADR-0133). A worker does
+// its whole task in its first turn, and the harness saves the conversation as it goes, not at the turn's end. A program
+// that did neither never got to its prompt, so there is no conversation. If the session can't be resumed after all, the
+// resumed run ends at once and starts over in a fresh one (resumeFailedTx).
 func interruptedSession(ctx context.Context, q *db.Queries, r db.Run) (string, error) {
-	if s, err := resumableSession(ctx, q, r); err != nil || s != "" || r.Status == "" {
+	if s, err := resumableSession(ctx, q, r); err != nil || s != "" || r.Status == "" && r.Worked == 0 {
 		return s, err
 	}
 	return r.SessionID, nil

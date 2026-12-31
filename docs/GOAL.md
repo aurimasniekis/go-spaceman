@@ -209,6 +209,7 @@ Each requirement is a single obligation. Its status lives in `docs/TRACEABILITY.
 - SM-RUN-001 Start, inspect, attach, read, input, resize, stop, kill, process identity, attachment recovery, stream continuity and gap reporting.
 - SM-RUN-002 Uses only verified herdr-core APIs. Never screen-text heuristics for agent status. The one exception (ADR-0102): screen
   text may flag a run `blocked_on_dialog` (withholding automation) and answer an exact registry dialog that is not on the never-answer list.
+  A Claude Code run whose program reports no status gets it from Claude Code's own turn hooks, until the program reports one (ADR-0133).
 - SM-RUN-003 Managed worker creation goes only through SpaceMan.
 - SM-RUN-004 **A usage limit never loses a run's session.** When a run reaches its account's usage limit, SpaceMan keeps it alive
   until the reset or parks it and resumes the same session after the reset; it never treats the limit as a failure (ADR-0079).

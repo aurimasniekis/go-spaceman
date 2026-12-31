@@ -173,8 +173,15 @@ func (a *Agent) bridgeCall(ctx context.Context, req bridgeRequest) bridgeRespons
 		return restartingResponse
 	}
 	switch req.Tool {
+	case proto.ToolCatalog, ToolHookTurn, ToolHookStopFailure, ToolStatusLine: // not the model's: the bridge and Claude Code send them
+	default:
+		a.turnActivity(ctx, r)
+	}
+	switch req.Tool {
 	default:
 		return a.forwardTool(ctx, req)
+	case ToolHookTurn:
+		return a.turnIntake(ctx, r, req)
 	case ToolHookStopFailure:
 		return a.stopFailureIntake(ctx, req)
 	case ToolStatusLine:

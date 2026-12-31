@@ -48,10 +48,12 @@ func (a *Agent) stopFailureIntake(ctx context.Context, req bridgeRequest) bridge
 		}
 	}
 	// The run may have ended between the bridge's check and the stores above; its data was dropped then, so drop it again.
-	if r, err := a.j.getRun(ctx, req.Run); err != nil || ended(r.State) {
+	r, err := a.j.getRun(ctx, req.Run)
+	if err != nil || ended(r.State) {
 		a.forgetHookData(req.Run)
 		return bridgeResponse{OK: true}
 	}
+	a.turnEvent(ctx, r, harness.TurnEvent{Event: harness.TurnStop}, f.Error)
 	a.log.Debug("claude stop failure", slog.String(obs.FieldRunID, req.Run), slog.String("class", f.Error))
 	// The accelerator: scan now instead of after the settle delay.
 	// Coalesced per run: a process of the run can send these as fast as it likes, and every scan holds the node-wide scan
@@ -164,6 +166,10 @@ func (a *Agent) forgetHookData(runID string) {
 	delete(a.statusSnaps, runID)
 	delete(a.failureClasses, runID)
 	delete(a.stopScans, runID)
+	if t := a.turnTimers[runID]; t != nil {
+		t.Stop()
+		delete(a.turnTimers, runID)
+	}
 	a.mu.Unlock()
 }
 

@@ -51,6 +51,7 @@ const (
 	guardLimit     = "usage_limit"
 	guardHuman     = "waiting_for_person"
 	guardBusy      = "busy"
+	guardNoStatus  = "no_status" // its program reports none, so nobody knows whether it works or waits (ADR-0133)
 	guardNoBacklog = "no_backlog"
 	guardNodeFull  = "node_full" // only ready tasks wait, and the space's node has no capacity left for them
 	guardActive    = "recently_active"
@@ -184,6 +185,8 @@ func assess(o observation, n time.Duration, now time.Time) verdict {
 		// ADR-0102): control is waiting for a person at its terminal, not stalled, and a nudge typed into it would answer
 		// the dialog.
 		v.Guard = guardHuman
+	case c.Status == "":
+		v.Guard = guardNoStatus
 	case o.Act.inflight > 0 || !takesNudge(c, o.WhileWorking) || queuedInTurn(o):
 		v.Guard = guardBusy
 	case v.Backlog.Empty():
@@ -407,6 +410,7 @@ type Watchdog struct {
 	stuck     map[string]*stuckMark    // worker runs limited past their reset or idle with a failure class, by run (guarded by mu)
 	finished  map[string]*finishedMark // worker runs idle with their task finished, by run (guarded by mu)
 	stops     map[string]*stopMark     // worker runs idle after handing their task back, by run (guarded by mu)
+	unseen    map[string]*blindMark    // runs of any kind that got their prompt but have no status, by run (guarded by mu)
 
 	// Seams for tests; NewWatchdog points them at the supervisor's services.
 	turnOf   func(ctx context.Context, runID string) (int64, bool)
@@ -416,20 +420,22 @@ type Watchdog struct {
 	escalate func(ctx context.Context, spaceID string, r *fleet.Run, ep *episode, b Backlog, quiet time.Duration)
 	workers  func(ctx context.Context, spaceID string) ([]*fleet.Run, map[string]*queue.Task, error)
 	tell     func(ctx context.Context, spaceID, dedup, subject, body string)
-	waits    func(ctx context.Context, spaceID, runID string) (workerWait, error)
-	moving   func(ctx context.Context, runID string) (bool, error) // SpaceMan is already moving the run (limit wait, armed account switch)
-	remind   func(ctx context.Context, r *fleet.Run, text string, details map[string]any) error
-	limited  func(ctx context.Context, spaceID string)                                  // the notice of a control limited past its reset
-	stop     func(ctx context.Context, r *fleet.Run, reason string) error               // stops a finished worker run (auto-stop after hand-back)
-	reread   func(ctx context.Context, r *fleet.Run) (*fleet.Run, *queue.Task, error)   // the run and its task, read again before that stop
-	stopRun  func(ctx context.Context, a audit.Actor, runID, mode, reason string) error // StopRun
+	// tellPeople is tell to the space's operators.
+	tellPeople func(ctx context.Context, spaceID, dedup, subject, body string)
+	waits      func(ctx context.Context, spaceID, runID string) (workerWait, error)
+	moving     func(ctx context.Context, runID string) (bool, error) // SpaceMan is already moving the run (limit wait, armed account switch)
+	remind     func(ctx context.Context, r *fleet.Run, text string, details map[string]any) error
+	limited    func(ctx context.Context, spaceID string)                                  // the notice of a control limited past its reset
+	stop       func(ctx context.Context, r *fleet.Run, reason string) error               // stops a finished worker run (auto-stop after hand-back)
+	reread     func(ctx context.Context, r *fleet.Run) (*fleet.Run, *queue.Task, error)   // the run and its task, read again before that stop
+	stopRun    func(ctx context.Context, a audit.Actor, runID, mode, reason string) error // StopRun
 }
 
 // NewWatchdog returns the supervisor's watchdog (sv.Watchdog); Run starts it.
 func NewWatchdog(sv *Supervisor) *Watchdog {
 	w := &Watchdog{sv: sv, wake: make(chan struct{}, 1), kicked: map[string]bool{}, started: sv.clock.Now(), acts: map[string]*activity{}, eps: map[string]*episode{},
 		state: map[string]WatchState{}, restarts: map[string]bool{}, unstarted: map[string]bool{}, idle: map[string]*handback{}, busy: map[string]busyMark{}, stuck: map[string]*stuckMark{},
-		finished: map[string]*finishedMark{}, stops: map[string]*stopMark{}}
+		finished: map[string]*finishedMark{}, stops: map[string]*stopMark{}, unseen: map[string]*blindMark{}}
 	w.turnOf, w.spaces, w.observe, w.nudge, w.escalate = w.runTurn, w.activeSpaces, w.read, w.deliver, w.raise
 	w.waits, w.remind, w.limited = w.readWait, w.deliverWorker, w.checkLimited
 	w.stop, w.reread = w.stopFinished, w.readAgain
@@ -441,6 +447,7 @@ func NewWatchdog(sv *Supervisor) *Watchdog {
 	w.workers, w.tell = w.readWorkers, func(ctx context.Context, spaceID, dedup, subject, body string) {
 		sv.notify(ctx, spaceID, dedup, subject, body)
 	}
+	w.tellPeople = sv.notifyOperators
 	sv.Watchdog = w
 	return w
 }
@@ -583,6 +590,7 @@ func (w *Watchdog) Pass(ctx context.Context) {
 		w.checkStarts(ctx, id)
 		w.checkWorkers(ctx, id)
 		w.autoStopWorkers(ctx, id)
+		w.checkBlind(ctx, id)
 	}
 	// A space that dropped out of the active list (paused or archived) is no longer watched: its state says so, and
 	// keeps its episode in case it resumes.

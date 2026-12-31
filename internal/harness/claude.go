@@ -464,6 +464,7 @@ func (Claude) Build(c Context) (Launch, error) {
 	denyTerminalPrompts(own)
 	denyPermissionDialogs(own, c.AgentBinary)
 	addStopFailureHook(own, c)
+	addTurnHooks(own, c)
 	wrapStatusLine(own, c)
 	addSpaceDirectory(own, c.SpaceDir, c.ConfigDir, c.SpaceInstances)
 	// The run's own auto memory lives outside the space folder, since every instance's projects folder is denied to

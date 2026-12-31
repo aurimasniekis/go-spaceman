@@ -167,7 +167,7 @@ func TestClaudeBuild(t *testing.T) {
 			t.Fatalf("settings key %s changed: %v", k, l.OwnJSON[cfgSettings][k])
 		}
 	}
-	if h := l.OwnJSON[cfgSettings]["hooks"].(map[string]any); !reflect.DeepEqual(h["Stop"], []any{}) || !reflect.DeepEqual(h["PermissionRequest"], spacemanHooks()["PermissionRequest"]) {
+	if h := l.OwnJSON[cfgSettings]["hooks"].(map[string]any); !reflect.DeepEqual(h["Stop"], spacemanHooks()["Stop"]) || !reflect.DeepEqual(h["PermissionRequest"], spacemanHooks()["PermissionRequest"]) {
 		t.Fatalf("hooks %v", h)
 	}
 	if _, set := cs["tui"]; set || len(cs) != 2 || !reflect.DeepEqual(cs["permissions"], map[string]any{"deny": []any{"Read(./secrets/**)"}}) ||

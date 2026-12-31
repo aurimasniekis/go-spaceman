@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 
 ## [Unreleased]
 
+### Added
+
+- Control and the operators each get one message about a Claude Code run that got its prompt but has had no status for 10 minutes, with what to do about it. The control watchdog's state for such a control says `no_status` instead of `busy` (ADR-0133).
+
+### Fixed
+
+- A Claude Code run whose program never reports a status (it stops trying when the terminal answers its question at the start too late) no longer goes unnoticed (ADR-0133). SpaceMan learns from Claude Code's hooks when its turns start and end, so it gets message notices and watchdog reminders at its prompt, its turns count, and everything that waits for an idle run works. After an interrupt, which Claude Code's hooks don't mention, such a run has no status after 5 minutes instead of looking busy for good. Nothing is typed in the middle of a turn known this way, also with `notice_while_working` on. A run that reports its status works as before, and inquiry runs get no new hooks. The node agent adds the hooks, so upgrade it too; runs started before that don't have them.
+- Such a run keeps its conversation when it is stopped, restarted or crashes: a turn known from the hooks or a SpaceMan tool call now shows that it got its prompt. Before, it started over in a new one. The tool call counts with older node agents too.
+- A message notice or reminder that waits while the node updates the run's memory checkout is checked right before it is typed. Before, it could still be typed into a dialog that opened during the wait.
+
 ## [0.1.35] - 2026-12-29
 
 This release lets agents hand files to whoever filed a request, makes the run list reach every run of a space, and fixes

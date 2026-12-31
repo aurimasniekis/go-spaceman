@@ -179,7 +179,8 @@ Things to know:
   - **Key stripping.** At every launch the node removes settings keys that run commands or change hooks, credentials
     or permissions (`hooks`, `env`, `*Helper`, `statusLine`, `disableAllHooks`, …) from the instance's settings
     unless the profile set them. So set such keys in the profile, not by editing an instance's file.
-  - **`disableAllHooks`.** A profile that sets it also turns SpaceMan's hook off.
+  - **`disableAllHooks`.** A profile that sets it also turns SpaceMan's hooks off, including those that tell SpaceMan when a
+    turn starts and ends if Claude Code reports no status by itself.
   - **A profile's own PermissionRequest hook.** Claude Code runs it alongside SpaceMan's. Outside auto mode the first
     answer wins, so a profile hook that allows can override SpaceMan's deny. Give it only to profiles whose editors
     you trust with that (profile editors are trusted with run credentials anyway).

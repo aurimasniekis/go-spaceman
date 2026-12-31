@@ -337,6 +337,8 @@ type Agent struct {
 	statusSnaps    map[string]StatusObservation
 	failureClasses map[string]string
 	stopScans      map[string]time.Time
+	// turnTimers look again at runs whose status comes from their turn hooks (turnstatus.go).
+	turnTimers map[string]*time.Timer
 	// managedSettings are the paths that must not exist when an inquiry run starts (inquiry.go); tests replace them.
 	managedSettings []string
 	// pinSources fetches the repositories an inquiry run may read and pins their commits, before its program starts. An error

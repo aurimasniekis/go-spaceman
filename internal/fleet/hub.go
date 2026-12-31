@@ -775,9 +775,17 @@ func (h *Hub) toolCall(ctx context.Context, s *session, call proto.ToolCall) {
 		reply(proto.ToolResult{Error: "the run credential is not valid (the run ended or was relaunched)", Code: string(apperr.CodeUnauthorized)})
 		return
 	}
-	if r, err := h.svc.s.R().GetRun(ctx, p.RunID); err != nil || r.NodeID != s.nodeID {
+	r, err := h.svc.s.R().GetRun(ctx, p.RunID)
+	if err != nil || r.NodeID != s.nodeID {
 		reply(proto.ToolResult{Error: "the run is not assigned to this node", Code: string(apperr.CodeForbidden)})
 		return
+	}
+	if r.Worked == 0 && r.Kind != proto.KindInquiry && call.Tool != proto.ToolCatalog {
+		// The model called a tool, so the program got its prompt and there is a conversation, whether or not it reports a
+		// status (ADR-0133). The catalog is no proof: the bridge fetches it when the program starts.
+		if err := h.svc.s.W().TxNamed(ctx, "fleet.run_worked", func(tx *store.Tx) error { return tx.Q.SetRunWorked(ctx, r.ID) }); err != nil {
+			s.log.Warn("record that the run works", slog.String(obs.FieldRunID, r.ID), obs.Err(err))
+		}
 	}
 	if h.Tools == nil {
 		reply(proto.ToolResult{Error: "agent tools are not available", Code: string(apperr.CodeUnavailable)})

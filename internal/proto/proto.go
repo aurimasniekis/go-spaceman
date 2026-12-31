@@ -353,8 +353,8 @@ type RunReport struct {
 	ExitCode   *int   `json:"exit_code,omitempty"`
 	Reason     string `json:"reason,omitempty"`
 	Error      string `json:"error,omitempty"`
-	Status     string `json:"status,omitempty"`      // program-reported (OSC 7501): idle, working, done, blocked, error
-	StatusKind string `json:"status_kind,omitempty"` // OSC 7501 kind (permission, question, auth) or StatusKindBackground
+	Status     string `json:"status,omitempty"`      // program-reported (OSC 7501; from Claude Code's hooks when it reports none, ADR-0133): idle, working, done, blocked, error
+	StatusKind string `json:"status_kind,omitempty"` // OSC 7501 kind (permission, question, auth), StatusKindBackground or StatusKindHooks
 	Turn       uint64 `json:"turn,omitempty"`
 	SessionID  string `json:"session_id,omitempty"` // harness conversation id when known
 	Adopted    bool   `json:"adopted,omitempty"`    // an existing process was adopted instead of launching
@@ -864,3 +864,8 @@ const StatusKindAuth = "auth"
 // finished and it waits at its prompt for background tasks it started (runner.Classify, ADR-0100). Such a run takes
 // idle-gated notices; for everything else it is working. Any node may send it: an older central stores it like any kind.
 const StatusKindBackground = "background"
+
+// StatusKindHooks is the status kind of a Claude Code run in the middle of a turn whose program reports no status itself:
+// the node knows it from the run's hooks (ADR-0133). Nothing is typed into such a turn. An older central treats it like any
+// kind it doesn't know: it types nothing.
+const StatusKindHooks = "hooks"

@@ -348,3 +348,31 @@ func TestRestartRanksActiveTasksByStatus(t *testing.T) {
 		t.Fatalf("wait %+v", w)
 	}
 }
+
+// A run whose program never reported a status keeps its conversation once something showed that it got its prompt: a status
+// from its hooks (an ordinary report) or a tool call (runs.worked, ADR-0133).
+func TestRestartKeepsSessionOfStatuslessRun(t *testing.T) {
+	for name, seen := range map[string]func(*parkEnv){
+		"tool call": func(e *parkEnv) { e.exec(`UPDATE runs SET worked = 1 WHERE id = 'run_w'`) },
+		"hooks": func(e *parkEnv) {
+			if _, err := e.svc.applyReport(e.ctx, "nod_1", proto.RunReport{RunID: "run_w", SpaceID: "spc_a", Generation: 1, State: proto.RunRunning,
+				Status: "working", StatusKind: proto.StatusKindHooks, SessionID: "ses_run_w", ObservedAt: e.clk.Now()}); err != nil {
+				e.t.Fatal(err)
+			}
+			if n := e.count(`SELECT worked FROM runs WHERE id = 'run_w'`); n != 1 {
+				e.t.Fatal("a turn known from the hooks did not count as worked")
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newParkEnv(t)
+			e.running("run_w", "worker", "running", 0)
+			e.task("tsk_1", "run_w", "running")
+			seen(e)
+			e.end("run_w", proto.RunExited, EndStoppedByRestart)
+			if w := e.waitOf("run_w"); w.SessionID != "ses_run_w" {
+				t.Fatalf("the conversation was dropped: %+v", w)
+			}
+		})
+	}
+}
