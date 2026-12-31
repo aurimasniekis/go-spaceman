@@ -39,7 +39,11 @@ func TestHeldResponseForControlInstanceStartsControl(t *testing.T) {
 	w.nextLaunch(t)
 	asker := w.run1(w.asker)
 	n := w.respond(t, w.actionID)
-	if n.TargetKind != human.TargetInstance || n.TargetInstance != asker.InstanceID || n.HoldUntil == nil {
+	// Control may already be started and the response pinned to its run when Respond reads the action back. A response
+	// that was held keeps its instance: one routed straight to a run has none.
+	held := n.TargetKind == human.TargetInstance && n.HoldUntil != nil
+	pinned := n.TargetKind == human.TargetRun && n.HoldUntil == nil
+	if !held && !pinned || n.TargetInstance != asker.InstanceID {
 		t.Fatalf("not held for control's instance: %+v", n)
 	}
 	eventually(t, "control started for the held response", func() bool { return len(w.controls()) == 1 })
