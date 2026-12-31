@@ -948,7 +948,8 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
     before the node's upgrade. Such a run gets no notices and must call `spaceman_messages` itself. Control and the
     operators are told after 10 minutes, once per run.
   - The prompt hook tries for about 2 seconds to reach the node agent, which delays the prompt by that long while the agent is
-    down. A turn that starts during a longer outage is not seen until its first SpaceMan tool call or the next hook. Until then the
+    down. A run that reports OSC 7501 waits as long: the hook can't know that it reports. A turn that starts during a longer
+    outage is not seen until its first SpaceMan tool call or the next hook. Until then the
     run counts as waiting, so **a notice or reminder can be typed into that turn**, and could answer a permission dialog
     open in it. If the agent is down for about 25 seconds from when Claude Code says that it waits, that word is lost:
     without a `Stop` that arrived, the run stays `working` until its next prompt. Resumes on an older node agent still

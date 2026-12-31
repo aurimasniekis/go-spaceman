@@ -42,6 +42,9 @@ const (
 	// turnIdleMin is less than the minute Claude Code waits before it says that it is idle: such word sooner after a
 	// prompt is about the turn before it.
 	turnIdleMin = 30 * time.Second
+	// turnCutLate is how long after a turn was cut off a tool call still counts as part of it: one sent just before an
+	// interrupt may reach the agent just after it.
+	turnCutLate = 5 * time.Second
 	// turnIdleRetry is how long the idle hook tries to reach a node agent that restarts; Claude Code doesn't wait for it.
 	// It does wait for the prompt hook, so that one tries only for turnPromptRetry.
 	turnIdleRetry   = 25 * time.Second
@@ -64,6 +67,7 @@ type turnState struct {
 	Lost   bool      `json:"lost,omitempty"`  // it stopped, and never said that it waits
 	Prompt time.Time `json:"prompt"`          // the last prompt, or the tool call that showed a turn whose prompt was missed
 	Stop   time.Time `json:"stop"`            // a stop, or what may have cut the turn off, since the last prompt; zero: none
+	Cut    time.Time `json:"cut"`             // what may have cut the turn off, until the turn goes on; zero: none
 	// Failure is the class of the API error the turn stopped with; Background and Agents are as in harness.TurnEvent.
 	Failure    string `json:"failure,omitempty"`
 	Background bool   `json:"background,omitempty"`
@@ -79,7 +83,7 @@ func (s *turnState) finish() {
 
 // resume is a turn that starts or goes on: nothing said about its end holds any more.
 func (s *turnState) resume() {
-	s.Open, s.Idle, s.Lost, s.Stop, s.Failure, s.Background, s.Agents = true, false, false, time.Time{}, "", false, false
+	s.Open, s.Idle, s.Lost, s.Stop, s.Cut, s.Failure, s.Background, s.Agents = true, false, false, time.Time{}, time.Time{}, "", false, false
 }
 
 // goOn is the same turn going on after all. One whose status was given up was counted then; it is counted when it ends.
@@ -176,14 +180,14 @@ func (a *Agent) turnEvent(ctx context.Context, r runRow, ev harness.TurnEvent, f
 }
 
 // turnActivity notes a tool call of a run whose turn seemed over: it goes on, or another one started and its prompt hook
-// didn't reach the agent.
+// didn't reach the agent. A call that reaches the agent right after the turn was cut off shows neither.
 func (a *Agent) turnActivity(ctx context.Context, r runRow) {
 	if r.Harness != harness.KindClaude || r.Kind == proto.KindInquiry {
 		return
 	}
 	unlock := a.observeLock(r.RunID)
 	s, ok := a.loadTurnState(r.RunID)
-	ok = ok && !s.Native && (s.Idle || !s.Stop.IsZero())
+	ok = ok && !s.Native && (s.Idle || !s.Stop.IsZero() && a.now().Sub(s.Cut) >= turnCutLate)
 	if ok {
 		s.goOn()
 		s.Prompt = a.now() // late word that the turn before ended is not about this one
@@ -207,7 +211,8 @@ func (a *Agent) turnCut(ctx context.Context, runID string, at time.Time) {
 	s, ok := a.loadTurnState(runID)
 	ok = ok && !s.Native && s.Open && !s.Prompt.After(at)
 	if ok {
-		s.Stop, s.Background, s.Agents = a.now(), false, false
+		s.Stop = a.now() // what a Stop said about background work still holds
+		s.Cut = s.Stop
 		a.saveTurnState(runID, s)
 	}
 	unlock()

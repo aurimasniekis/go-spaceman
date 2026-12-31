@@ -312,6 +312,48 @@ func TestDialogAnswerThatDoesNotTakeIsFlagged(t *testing.T) {
 	}
 }
 
+// clockHook calls hook at every reading of the clock.
+type clockHook struct {
+	clock.Clock
+	hook func()
+}
+
+func (c clockHook) Now() time.Time {
+	c.hook()
+	return c.Clock.Now()
+}
+
+// A prompt that comes while a known dialog is about to be answered stops the answer: nothing is typed.
+func TestDialogNotAnsweredAfterPromptMeanwhile(t *testing.T) {
+	e := newDialogEnv(t, nil)
+	e.stop() // only the check below runs
+	// The check clears an earlier flag between looking for a prompt and typing: the prompt comes during that clear.
+	row := getRun(t, e.a, e.run)
+	open := filepath.Join(e.a.runDir(e.run), dialogOpenFile)
+	if err := writeJSONFile(open, proto.RunDialog{ID: ids.New(ids.Dialog), RunID: e.run, SpaceID: e.space, Generation: row.Generation,
+		Outcome: proto.DialogBlocked, Dialog: "unknown", Signal: dialog.SignalPrompt, DetectedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := e.a.loadOpenDialog(row); !ok {
+		t.Fatal("the earlier flag does not load")
+	}
+	var prompted bool
+	e.a.o.Clock = clockHook{e.a.o.Clock, func() {
+		if _, err := os.Stat(open); os.IsNotExist(err) && !prompted {
+			prompted = true
+			e.a.saveTurnState(e.run, turnState{Since: time.Now()})
+		}
+	}}
+	e.f.SetScreen(e.term, fixture(t, "claude-2.1.328-theme.txt"))
+	e.a.dialogCheck(context.Background(), e.run)
+	if !prompted {
+		t.Fatal("no prompt came during the check")
+	}
+	if got := e.f.KeysPressed(e.term); len(got) != 0 {
+		t.Fatalf("typed %v after a prompt", got)
+	}
+}
+
 // Nothing is read or typed while an operator has the terminal taken over.
 func TestDialogNotAnsweredDuringTakeover(t *testing.T) {
 	e := newDialogEnv(t, nil)
