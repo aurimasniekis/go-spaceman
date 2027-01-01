@@ -27,6 +27,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/authz"
 	"github.com/aurimasniekis/go-spaceman/internal/config"
 	"github.com/aurimasniekis/go-spaceman/internal/fleet"
+	"github.com/aurimasniekis/go-spaceman/internal/inbox"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
 
@@ -195,6 +196,25 @@ func TestUploadURLFromMCPToInboxItem(t *testing.T) {
 			}
 		}
 		return res
+	}
+
+	// Every tool that takes attachment_ids says how to get one, and a body that is too long points there too: over the
+	// schema's limit in characters, and over the inbox's in bytes only.
+	tools, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if schema, _ := json.Marshal(tool.InputSchema); bytes.Contains(schema, []byte(`"attachment_ids"`)) &&
+			!strings.Contains(tool.Description, "create_attachment_upload and send the file there") {
+			t.Errorf("%s: %s", tool.Name, tool.Description)
+		}
+	}
+	for _, long := range []string{strings.Repeat("a", inbox.MaxBody+1), strings.Repeat("ą", inbox.MaxBody/2+1)} {
+		res := call("create_inbox_item", map[string]any{"space_id": e.alpha, "body": map[string]any{"body": long}}, nil)
+		if !res.IsError || !strings.Contains(callText(t, res), inbox.LongBodyHint) {
+			t.Fatalf("a body of %d bytes: error %v, no hint", len(long), res.IsError)
+		}
 	}
 
 	content := bytes.Repeat([]byte("line of a report\n"), 30000) // about 500 KB

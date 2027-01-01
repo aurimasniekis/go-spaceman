@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.
 ### Added
 
 - Control and the operators each get one message about a Claude Code run that got its prompt but has had no status for 10 minutes, with what to do about it. The control watchdog's state for such a control says `no_status` instead of `busy` (ADR-0133).
-- An MCP client can hand over a file: the tool `create_attachment_upload` (`POST /spaces/{space_id}/attachment-uploads`) returns a one-time upload URL with a ready `curl` command. The upload needs no API token, and its bytes don't pass through the model. It answers like `upload-attachment`, and the `id` works wherever `attachment_ids` is taken. The URL is for one file of the given name and size, works once and for 10 minutes. It needs an API token with `attachment:write`; agents inside a space keep using `spaceman_attachment_upload` (ADR-0134). Central applies migration 0104, which is forward-only.
+- An MCP client can hand over a file: the tool `create_attachment_upload` (`POST /spaces/{space_id}/attachment-uploads`) returns a one-time upload URL with a ready `curl` command. The upload needs no API token, and its bytes don't pass through the model. It answers like `upload-attachment`, and the `id` works wherever `attachment_ids` is taken. The URL is for one file of the given name and size, works once and for 10 minutes. The operations that take `attachment_ids` say how to get one, and the refusal of a too long inbox item body points to attachments. It needs an API token with `attachment:write`; agents inside a space keep using `spaceman_attachment_upload` (ADR-0134). Central applies migration 0104, which is forward-only.
 
 ### Fixed
 

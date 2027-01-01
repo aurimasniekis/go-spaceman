@@ -230,7 +230,7 @@ func RegisterHuman(svc *human.Service) func(api huma.API, d *Deps) {
 				return humanResult(a), nil
 			})
 		huma.Register(api, huma.Operation{OperationID: "create-human-action", Method: http.MethodPost, Path: "/spaces/{space_id}/human-actions",
-			Summary: "Ask a person for something", Description: "The requester is the signed-in operator. A repeated dedup key returns the original.",
+			Summary: "Ask a person for something", Description: "The requester is the signed-in operator. A repeated dedup key returns the original. " + attachmentIDsHint,
 			Tags: tags, DefaultStatus: http.StatusCreated},
 			func(ctx context.Context, in *struct {
 				SpacePath
@@ -262,7 +262,7 @@ func RegisterHuman(svc *human.Service) func(api huma.API, d *Deps) {
 		huma.Register(api, huma.Operation{OperationID: "respond-human-action", Method: http.MethodPost, Path: "/spaces/{space_id}/human-actions/{action_id}/respond",
 			Summary: "Respond to a human action",
 			Description: "Outcomes depend on the type: question → answered, approval → approved or denied (needs approval:decide), todo → completed, " +
-				"message → acknowledged. Responses are final; of concurrent responses exactly one wins.", Tags: tags},
+				"message → acknowledged. Responses are final; of concurrent responses exactly one wins. " + attachmentIDsHint, Tags: tags},
 			func(ctx context.Context, in *struct {
 				HumanActionPath
 				IfMatch
@@ -357,7 +357,7 @@ func RegisterHuman(svc *human.Service) func(api huma.API, d *Deps) {
 			})
 		huma.Register(api, huma.Operation{OperationID: "comment-human-action", Method: http.MethodPost, Path: "/spaces/{space_id}/human-actions/{action_id}/comments",
 			Summary: "Comment on a human action", Description: "Comments are discussion and never count as a response. A comment on a pending action an agent asked is also " +
-				"a durable comment notice to that agent, routed like a response; the action stays pending.", Tags: tags, DefaultStatus: http.StatusCreated},
+				"a durable comment notice to that agent, routed like a response; the action stays pending. " + attachmentIDsHint, Tags: tags, DefaultStatus: http.StatusCreated},
 			func(ctx context.Context, in *struct {
 				HumanActionPath
 				Body HumanCommentInput
@@ -377,7 +377,7 @@ func RegisterHuman(svc *human.Service) func(api huma.API, d *Deps) {
 		huma.Register(api, huma.Operation{OperationID: "clarify-human-action", Method: http.MethodPost, Path: "/spaces/{space_id}/human-actions/{action_id}/clarify",
 			Summary: "Ask the requester for more information",
 			Description: "The action stays pending. The question is kept as a clarification comment; an agent requester receives a durable clarification " +
-				"notification routed like a response and answers with a reply comment. A clarification is never a response.", Tags: tags, DefaultStatus: http.StatusCreated},
+				"notification routed like a response and answers with a reply comment. A clarification is never a response. " + attachmentIDsHint, Tags: tags, DefaultStatus: http.StatusCreated},
 			func(ctx context.Context, in *struct {
 				HumanActionPath
 				Body HumanCommentInput

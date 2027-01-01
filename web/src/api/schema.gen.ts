@@ -2695,7 +2695,7 @@ export interface paths {
         put?: never;
         /**
          * Ask a person for something
-         * @description The requester is the signed-in operator. A repeated dedup key returns the original.
+         * @description The requester is the signed-in operator. A repeated dedup key returns the original. An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, over the API use upload-attachment (a run in a space uses spaceman_attachment_upload).
          */
         post: operations["create-human-action"];
         delete?: never;
@@ -2792,7 +2792,7 @@ export interface paths {
         put?: never;
         /**
          * Ask the requester for more information
-         * @description The action stays pending. The question is kept as a clarification comment; an agent requester receives a durable clarification notification routed like a response and answers with a reply comment. A clarification is never a response.
+         * @description The action stays pending. The question is kept as a clarification comment; an agent requester receives a durable clarification notification routed like a response and answers with a reply comment. A clarification is never a response. An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, over the API use upload-attachment (a run in a space uses spaceman_attachment_upload).
          */
         post: operations["clarify-human-action"];
         delete?: never;
@@ -2812,7 +2812,7 @@ export interface paths {
         put?: never;
         /**
          * Comment on a human action
-         * @description Comments are discussion and never count as a response. A comment on a pending action an agent asked is also a durable comment notice to that agent, routed like a response; the action stays pending.
+         * @description Comments are discussion and never count as a response. A comment on a pending action an agent asked is also a durable comment notice to that agent, routed like a response; the action stays pending. An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, over the API use upload-attachment (a run in a space uses spaceman_attachment_upload).
          */
         post: operations["comment-human-action"];
         delete?: never;
@@ -2869,7 +2869,7 @@ export interface paths {
         put?: never;
         /**
          * Respond to a human action
-         * @description Outcomes depend on the type: question → answered, approval → approved or denied (needs approval:decide), todo → completed, message → acknowledged. Responses are final; of concurrent responses exactly one wins.
+         * @description Outcomes depend on the type: question → answered, approval → approved or denied (needs approval:decide), todo → completed, message → acknowledged. Responses are final; of concurrent responses exactly one wins. An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, over the API use upload-attachment (a run in a space uses spaceman_attachment_upload).
          */
         post: operations["respond-human-action"];
         delete?: never;
@@ -3025,7 +3025,7 @@ export interface paths {
         put?: never;
         /**
          * Add an item to a space's inbox
-         * @description The item comes from the signed-in operator. It is not a task: control decides what it becomes.
+         * @description The item comes from the signed-in operator. It is not a task: control decides what it becomes. An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, over the API use upload-attachment (a run in a space uses spaceman_attachment_upload).
          */
         post: operations["create-inbox-item"];
         delete?: never;
@@ -3537,7 +3537,7 @@ export interface paths {
         put?: never;
         /**
          * Send a durable message to control, a role or a run
-         * @description The recipient is notified when its program is idle and reads it through its tools.
+         * @description The recipient is notified when its program is idle and reads it through its tools. An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, over the API use upload-attachment (a run in a space uses spaceman_attachment_upload).
          */
         post: operations["send-message"];
         delete?: never;
@@ -3614,7 +3614,7 @@ export interface paths {
         put?: never;
         /**
          * Reply to an agent's message
-         * @description A reply to a request resolves it.
+         * @description A reply to a request resolves it. An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, over the API use upload-attachment (a run in a space uses spaceman_attachment_upload).
          */
         post: operations["reply-message"];
         delete?: never;
@@ -4595,7 +4595,7 @@ export interface paths {
         put?: never;
         /**
          * Add a task to the queue
-         * @description Priority and the queue policy decide where it is inserted.
+         * @description Priority and the queue policy decide where it is inserted. An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, over the API use upload-attachment (a run in a space uses spaceman_attachment_upload).
          */
         post: operations["create-task"];
         delete?: never;

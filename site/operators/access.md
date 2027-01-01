@@ -99,7 +99,9 @@ spaceman token create intake --grant 'operator:*+inbox:write+inbox:read_own+queu
 ```
 
 `attachment:write` lets it upload files for its items and `attachment:read_own` download the handed-over ones; leave out
-what it doesn't need. Without `attachment:read`, a token can put only two kinds of files in `attachment_ids`:
+what it doesn't need. A token uploads with `upload-attachment`, or through a one-time URL it opens with
+`create-attachment-upload`, as an MCP client does ([Attaching a file](../guide/mcp-endpoint#attaching-a-file)); both
+count as its own uploads. Without `attachment:read`, a token can put only two kinds of files in `attachment_ids`:
 those it uploaded itself, and those handed over for its items. Any other ID is refused like an unknown one. A new token has to
 upload a file again, and so does any such token for files uploaded before the upgrade that added `attachment:read_own`.
 

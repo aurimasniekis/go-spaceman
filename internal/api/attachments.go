@@ -65,6 +65,10 @@ func (d *Deps) checkAttachments(ctx context.Context, spaceID string, ids []strin
 	return attachments.CheckOwn(ctx, d.Store.R(), spaceID, user, p.TokenID, d.Authz.AllowedAll(p.Subjects(), spaceID, authz.AttachmentReadOwn), ids)
 }
 
+// attachmentIDsHint ends the description of every operation that takes attachment_ids: how a caller gets one.
+const attachmentIDsHint = "An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, " +
+	"over the API use upload-attachment (a run in a space uses spaceman_attachment_upload)."
+
 // UploadBodyReadTimeout is the total time an attachment upload's body may take to arrive. Every other operation keeps
 // huma's 5 s default; an upload of up to http.max_upload_bytes (25 MiB by default) needs more, and 10 minutes is a
 // floor of about 43 KiB/s at that size. The idle bound (http.read_idle_timeout) still applies to each read within it.
