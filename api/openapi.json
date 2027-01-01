@@ -718,6 +718,95 @@
         ],
         "type": "object"
       },
+      "AttachmentUploadInBody": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/AttachmentUploadInBody.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "content_type": {
+            "description": "A hint, used only where the type can't be told from the content",
+            "maxLength": 100,
+            "type": "string"
+          },
+          "name": {
+            "description": "The attachment's file name",
+            "maxLength": 255,
+            "minLength": 1,
+            "type": "string"
+          },
+          "sha256": {
+            "description": "The file's SHA-256 in hex; an upload with another one is refused",
+            "pattern": "^[0-9a-fA-F]{64}$",
+            "type": "string"
+          },
+          "size": {
+            "description": "The file's exact size in bytes; an upload of any other size is refused",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "size"
+        ],
+        "type": "object"
+      },
+      "AttachmentUploadOut": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/AttachmentUploadOut.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "authorization": {
+            "description": "The Authorization header of that request. It is the secret of the upload URL, shown once: do not log or share it",
+            "type": "string"
+          },
+          "curl": {
+            "description": "The upload as a command for a POSIX shell: replace PATH_TO_FILE, keeping the quotes",
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "The request must start before this time",
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "max_bytes": {
+            "description": "The size limit of one attachment",
+            "format": "int64",
+            "type": "integer"
+          },
+          "url": {
+            "description": "Send the file's bytes here as the body of one PUT request, without the API token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "url",
+          "authorization",
+          "expires_at",
+          "max_bytes",
+          "curl"
+        ],
+        "type": "object"
+      },
       "AttachmentsAttachment": {
         "additionalProperties": false,
         "properties": {
@@ -32716,6 +32805,68 @@
         "summary": "Revoke an approval before (further) execution",
         "tags": [
           "approvals"
+        ]
+      }
+    },
+    "/spaces/{space_id}/attachment-uploads": {
+      "post": {
+        "description": "For a file that can't be sent with upload-attachment, e.g. from an MCP client: run the returned curl command where the file is. The upload answers like upload-attachment; use its id in attachment_ids. The URL is for one file of this name and size, works once and for 10 minutes. An upload that breaks off uses it up: open a new one. Needs an API token, which the uploaded file then belongs to; the token is checked again at the upload.",
+        "operationId": "create-attachment-upload",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space_id",
+            "required": true,
+            "schema": {
+              "pattern": "^spc_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Retry-safe creation: 8-128 printable ASCII characters; replays within 24 h return the original result",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "Retry-safe creation: 8-128 printable ASCII characters; replays within 24 h return the original result",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AttachmentUploadInBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttachmentUploadOut"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Open a one-time URL to upload an attachment",
+        "tags": [
+          "attachments"
         ]
       }
     },

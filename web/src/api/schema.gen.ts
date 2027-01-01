@@ -2372,6 +2372,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/spaces/{space_id}/attachment-uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open a one-time URL to upload an attachment
+         * @description For a file that can't be sent with upload-attachment, e.g. from an MCP client: run the returned curl command where the file is. The upload answers like upload-attachment; use its id in attachment_ids. The URL is for one file of this name and size, works once and for 10 minutes. An upload that breaks off uses it up: open a new one. Needs an API token, which the uploaded file then belongs to; the token is checked again at the upload.
+         */
+        post: operations["create-attachment-upload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/spaces/{space_id}/attachments": {
         parameters: {
             query?: never;
@@ -6230,6 +6250,50 @@ export interface components {
             /** @description The spaceman://attachment/<id> reference to put in Markdown bodies */
             uri: string;
             /** @description Content URL (same origin); Markdown bodies reference the attachment as spaceman://attachment/<id> */
+            url: string;
+        };
+        AttachmentUploadInBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/AttachmentUploadInBody.json
+             */
+            readonly $schema?: string;
+            /** @description A hint, used only where the type can't be told from the content */
+            content_type?: string;
+            /** @description The attachment's file name */
+            name: string;
+            /** @description The file's SHA-256 in hex; an upload with another one is refused */
+            sha256?: string;
+            /**
+             * Format: int64
+             * @description The file's exact size in bytes; an upload of any other size is refused
+             */
+            size: number;
+        };
+        AttachmentUploadOut: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/AttachmentUploadOut.json
+             */
+            readonly $schema?: string;
+            /** @description The Authorization header of that request. It is the secret of the upload URL, shown once: do not log or share it */
+            authorization: string;
+            /** @description The upload as a command for a POSIX shell: replace PATH_TO_FILE, keeping the quotes */
+            curl: string;
+            /**
+             * Format: date-time
+             * @description The request must start before this time
+             */
+            expires_at: string;
+            id: string;
+            /**
+             * Format: int64
+             * @description The size limit of one attachment
+             */
+            max_bytes: number;
+            /** @description Send the file's bytes here as the body of one PUT request, without the API token */
             url: string;
         };
         AttachmentsAttachment: {
@@ -21131,6 +21195,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApprovalsApproval"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "create-attachment-upload": {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Retry-safe creation: 8-128 printable ASCII characters; replays within 24 h return the original result */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                space_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AttachmentUploadInBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttachmentUploadOut"];
                 };
             };
             /** @description Error */

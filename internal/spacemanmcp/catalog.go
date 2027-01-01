@@ -73,6 +73,8 @@ type Tool struct {
 	Fields           []string
 	// Idempotent operations take an Idempotency-Key, which the executor derives from the call.
 	Idempotent bool
+	// EndpointOnly says why a space's runs never get the tool; only the external MCP endpoint offers it. Empty: both do.
+	EndpointOnly string
 }
 
 // ReadOnly reports whether the tool only reads.
@@ -199,7 +201,7 @@ type operation struct {
 
 func newTool(op operation, method, path string, rule api.Rule, e Entry, components map[string]any) (*Tool, error) {
 	t := &Tool{Name: strings.ReplaceAll(op.OperationID, "-", "_"), OperationID: op.OperationID, Method: method, Path: path,
-		Class: e.Class, Reason: e.Reason, Rule: rule, Summary: op.Summary, Tags: append([]string{}, op.Tags...)}
+		Class: e.Class, Reason: e.Reason, EndpointOnly: endpointOnly[op.OperationID], Rule: rule, Summary: op.Summary, Tags: append([]string{}, op.Tags...)}
 	if !reToolName.MatchString(t.Name) {
 		return nil, fmt.Errorf("tool name %q is not [a-z][a-z0-9_]*", t.Name)
 	}

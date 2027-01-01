@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -36,8 +37,15 @@ var _ gateway.SpacemanBackend = (*Backend)(nil)
 
 // Validate checks a server's preset and named tools: an unknown or excluded tool is refused.
 func (b *Backend) Validate(s gateway.SpacemanSettings) error {
-	_, err := b.Cat.Select(Selection{Preset: Preset(s.Preset), Tools: s.Tools}, nil)
-	return err
+	if _, err := b.Cat.Select(Selection{Preset: Preset(s.Preset), Tools: s.Tools}, nil); err != nil {
+		return err
+	}
+	for _, n := range s.Tools {
+		if t, ok := b.Cat.Tool(n); ok && t.EndpointOnly != "" {
+			return fmt.Errorf("tool %q is never offered to runs: %s", n, t.EndpointOnly)
+		}
+	}
+	return nil
 }
 
 // Tools lists every tool a server can offer, marked with what settings s and the grants make of it (the UI's tool
@@ -53,6 +61,9 @@ func (b *Backend) Tools(s gateway.SpacemanSettings, grants []authz.Grant) ([]gat
 	all := b.Cat.Tools()
 	out := make([]gateway.SpacemanTool, 0, len(all))
 	for _, t := range all {
+		if t.EndpointOnly != "" {
+			continue
+		}
 		out = append(out, gateway.SpacemanTool{Name: t.Name, Class: string(t.Class), Tags: append([]string{}, t.Tags...), Summary: t.Summary,
 			InPreset: slices.Contains(preset.Classes(), t.Class), Selected: selected(s, t), Reachable: Reachable(t, grants)})
 	}
@@ -61,6 +72,9 @@ func (b *Backend) Tools(s gateway.SpacemanSettings, grants []authz.Grant) ([]gat
 
 // selected reports whether a server offers a tool (before the grant filter): its preset's classes or its named tools.
 func selected(s gateway.SpacemanSettings, t *Tool) bool {
+	if t.EndpointOnly != "" {
+		return false
+	}
 	preset := Preset(s.Preset)
 	if preset == "" {
 		preset = DefaultPreset
@@ -113,6 +127,9 @@ func (b *Backend) Catalog(ctx context.Context, t gateway.SpacemanTarget) []proto
 	}
 	out := make([]proto.AgentTool, 0, len(tools))
 	for _, tl := range tools {
+		if tl.EndpointOnly != "" {
+			continue
+		}
 		desc := "[" + t.Name + "] " + tl.Description
 		if tl.ApprovalRequired() {
 			desc += " Every call needs a person's approval."

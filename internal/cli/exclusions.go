@@ -29,6 +29,8 @@ var Excluded = map[string]string{ //nolint:gosec // G101 false positive: operati
 	"get-telegram-space-features": "tells the Telegram Mini App whether to show a space's watch-only terminal: served only on the Mini App host, to a Mini App session (ADR-0083)",
 	"create-telegram-download-link": "mints a signed, single-purpose download link for the Telegram Mini App: served only on the Mini App host, " +
 		"to a Mini App session (ADR-0083)",
+	"create-attachment-upload": "a one-time upload URL for a client that can't send the file itself, such as an MCP client (ADR-0134); " +
+		"`spaceman attachment upload` sends it",
 	"get-inquiry-review":    "the review of an inquiry's answer (ADR-0130): only a person signed in to the web UI may see it, and API tokens are refused",
 	"decide-inquiry-review": "the review of an inquiry's answer (ADR-0130): only a person signed in to the web UI may decide it, and API tokens are refused",
 	"get-my-telegram-link-prefs": "a Telegram link's own notification preferences: served only on the Mini App host, to that link's " +

@@ -83,3 +83,20 @@ SELECT id, version FROM inbox_items WHERE linked_kind = 'task' AND linked_id = s
 -- name: ListUnfinishedTasksOfRun :many
 SELECT id, parent_id FROM tasks
 WHERE space_id = sqlc.arg(space_id) AND assignee_run = sqlc.arg(run_id) AND status NOT IN ('done', 'failed', 'cancelled') ORDER BY id;
+
+-- One-time upload URLs (ADR-0134).
+-- name: InsertAttachmentUpload :exec
+INSERT INTO attachment_uploads (id, secret_hash, space_id, user_id, token_id, channel, name, size, content_type, sha256, created_at, expires_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: GetAttachmentUpload :one
+SELECT * FROM attachment_uploads WHERE secret_hash = sqlc.arg(secret_hash) AND id = sqlc.arg(id) AND expires_at > sqlc.arg(now);
+
+-- name: TakeAttachmentUpload :execrows
+DELETE FROM attachment_uploads WHERE id = sqlc.arg(id) AND expires_at > sqlc.arg(now);
+
+-- name: CountOpenAttachmentUploads :one
+SELECT count(*) FROM attachment_uploads WHERE token_id = sqlc.arg(token_id) AND expires_at > sqlc.arg(now);
+
+-- name: DeleteExpiredAttachmentUploads :execrows
+DELETE FROM attachment_uploads WHERE expires_at <= sqlc.arg(now);

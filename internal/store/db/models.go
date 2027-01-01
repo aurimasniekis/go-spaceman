@@ -153,6 +153,21 @@ type AttachmentRef struct {
 	CreatedAt    int64
 }
 
+type AttachmentUpload struct {
+	ID          string
+	SecretHash  []byte
+	SpaceID     string
+	UserID      string
+	TokenID     string
+	Channel     string
+	Name        string
+	Size        int64
+	ContentType string
+	Sha256      string
+	CreatedAt   int64
+	ExpiresAt   int64
+}
+
 type AuditEvent struct {
 	ID            string
 	Seq           int64

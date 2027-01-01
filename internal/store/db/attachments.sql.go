@@ -22,6 +22,22 @@ func (q *Queries) CountAttachmentsBySHA(ctx context.Context, sha256 string) (int
 	return count, err
 }
 
+const countOpenAttachmentUploads = `-- name: CountOpenAttachmentUploads :one
+SELECT count(*) FROM attachment_uploads WHERE token_id = ?1 AND expires_at > ?2
+`
+
+type CountOpenAttachmentUploadsParams struct {
+	TokenID string
+	Now     int64
+}
+
+func (q *Queries) CountOpenAttachmentUploads(ctx context.Context, arg CountOpenAttachmentUploadsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countOpenAttachmentUploads, arg.TokenID, arg.Now)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countRequesterFiles = `-- name: CountRequesterFiles :one
 SELECT count(*) FROM requester_files WHERE task_id = ? AND taken_back_at IS NULL
 `
@@ -44,6 +60,18 @@ type DeleteAttachmentRefsByOwnerParams struct {
 
 func (q *Queries) DeleteAttachmentRefsByOwner(ctx context.Context, arg DeleteAttachmentRefsByOwnerParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, deleteAttachmentRefsByOwner, arg.OwnerKind, arg.OwnerID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteExpiredAttachmentUploads = `-- name: DeleteExpiredAttachmentUploads :execrows
+DELETE FROM attachment_uploads WHERE expires_at <= ?1
+`
+
+func (q *Queries) DeleteExpiredAttachmentUploads(ctx context.Context, now int64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteExpiredAttachmentUploads, now)
 	if err != nil {
 		return 0, err
 	}
@@ -82,6 +110,36 @@ func (q *Queries) GetAttachment(ctx context.Context, id string) (Attachment, err
 		&i.UploadedBy,
 		&i.CreatedAt,
 		&i.UploadedTokenID,
+	)
+	return i, err
+}
+
+const getAttachmentUpload = `-- name: GetAttachmentUpload :one
+SELECT id, secret_hash, space_id, user_id, token_id, channel, name, size, content_type, sha256, created_at, expires_at FROM attachment_uploads WHERE secret_hash = ?1 AND id = ?2 AND expires_at > ?3
+`
+
+type GetAttachmentUploadParams struct {
+	SecretHash []byte
+	ID         string
+	Now        int64
+}
+
+func (q *Queries) GetAttachmentUpload(ctx context.Context, arg GetAttachmentUploadParams) (AttachmentUpload, error) {
+	row := q.db.QueryRowContext(ctx, getAttachmentUpload, arg.SecretHash, arg.ID, arg.Now)
+	var i AttachmentUpload
+	err := row.Scan(
+		&i.ID,
+		&i.SecretHash,
+		&i.SpaceID,
+		&i.UserID,
+		&i.TokenID,
+		&i.Channel,
+		&i.Name,
+		&i.Size,
+		&i.ContentType,
+		&i.Sha256,
+		&i.CreatedAt,
+		&i.ExpiresAt,
 	)
 	return i, err
 }
@@ -198,6 +256,45 @@ func (q *Queries) InsertAttachmentRef(ctx context.Context, arg InsertAttachmentR
 		arg.OwnerKind,
 		arg.OwnerID,
 		arg.CreatedAt,
+	)
+	return err
+}
+
+const insertAttachmentUpload = `-- name: InsertAttachmentUpload :exec
+INSERT INTO attachment_uploads (id, secret_hash, space_id, user_id, token_id, channel, name, size, content_type, sha256, created_at, expires_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type InsertAttachmentUploadParams struct {
+	ID          string
+	SecretHash  []byte
+	SpaceID     string
+	UserID      string
+	TokenID     string
+	Channel     string
+	Name        string
+	Size        int64
+	ContentType string
+	Sha256      string
+	CreatedAt   int64
+	ExpiresAt   int64
+}
+
+// One-time upload URLs (ADR-0134).
+func (q *Queries) InsertAttachmentUpload(ctx context.Context, arg InsertAttachmentUploadParams) error {
+	_, err := q.db.ExecContext(ctx, insertAttachmentUpload,
+		arg.ID,
+		arg.SecretHash,
+		arg.SpaceID,
+		arg.UserID,
+		arg.TokenID,
+		arg.Channel,
+		arg.Name,
+		arg.Size,
+		arg.ContentType,
+		arg.Sha256,
+		arg.CreatedAt,
+		arg.ExpiresAt,
 	)
 	return err
 }
@@ -550,6 +647,23 @@ func (q *Queries) SpaceAttachmentBytes(ctx context.Context, spaceID string) (int
 	var total int64
 	err := row.Scan(&total)
 	return total, err
+}
+
+const takeAttachmentUpload = `-- name: TakeAttachmentUpload :execrows
+DELETE FROM attachment_uploads WHERE id = ?1 AND expires_at > ?2
+`
+
+type TakeAttachmentUploadParams struct {
+	ID  string
+	Now int64
+}
+
+func (q *Queries) TakeAttachmentUpload(ctx context.Context, arg TakeAttachmentUploadParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, takeAttachmentUpload, arg.ID, arg.Now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const takeBackRequesterFile = `-- name: TakeBackRequesterFile :execrows

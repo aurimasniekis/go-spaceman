@@ -138,6 +138,9 @@ var Table = map[string]Entry{
 	// Attachments.
 	"get-attachment":    {Read, rRead},
 	"upload-attachment": {Excluded, "multipart upload: tools carry JSON arguments only"},
+	// Its answer holds a one-time secret, unlike any other tool's. That secret can only add one file of a fixed name and
+	// size to a space the token may write to anyway, once and within 10 minutes; it reads nothing and is no sign-in (ADR-0134).
+	"create-attachment-upload": {Write, rSpaceWrite},
 
 	// Audit.
 	"list-audit":         {Read, rRead},
@@ -555,6 +558,12 @@ var Table = map[string]Entry{
 	"issue-link-invite":    {Excluded, rUsers},
 	"link-user-identity":   {Excluded, rUsers},
 	"unlink-user-identity": {Excluded, rUsers},
+}
+
+// endpointOnly are operations the external MCP endpoint offers and a space's runs never get, whatever their server's
+// settings, with the reason.
+var endpointOnly = map[string]string{
+	"create-attachment-upload": "a run uploads with spaceman_attachment_upload, which needs no secret in its transcript and recording (ADR-0134)",
 }
 
 // Classify returns an operation's effective class and reason, and false when the operation is not classified.

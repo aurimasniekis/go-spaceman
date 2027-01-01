@@ -95,6 +95,7 @@ Every other operation of the API has a command. These belong to the browser's si
 |---|---|
 | `cancel-telegram-link-code` | Telegram linking (ADR-0083): only the browser session that created the code may use it, and API tokens are refused |
 | `confirm-telegram-link` | Telegram linking (ADR-0083): only the browser session that created the code may use it, and API tokens are refused |
+| `create-attachment-upload` | a one-time upload URL for a client that can't send the file itself, such as an MCP client (ADR-0134); `spaceman attachment upload` sends it |
 | `create-telegram-download-link` | mints a signed, single-purpose download link for the Telegram Mini App: served only on the Mini App host, to a Mini App session (ADR-0083) |
 | `create-telegram-link-code` | Telegram linking (ADR-0083): only the browser session that created the code may use it, and API tokens are refused |
 | `create-telegram-session` | the Telegram Mini App's session exchange: served only on the Mini App host, from the Mini App's origin, with initData Telegram signs for the app (ADR-0083) |

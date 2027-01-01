@@ -54,6 +54,8 @@ var Ops = map[string]api.TelegramClass{
 	// Attachments.
 	"upload-attachment": api.TelegramBoth,
 	"get-attachment":    api.TelegramBoth,
+	// A one-time upload URL belongs to an API token (ADR-0134), which a Telegram principal never has.
+	"create-attachment-upload": api.TelegramExcluded,
 	// Messages to operators.
 	"list-messages":          api.TelegramBoth,
 	"list-operator-messages": api.TelegramBoth,

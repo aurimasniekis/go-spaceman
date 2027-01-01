@@ -156,6 +156,43 @@ func TestBackend(t *testing.T) {
 	}
 }
 
+// A one-time upload URL (ADR-0134) is a write tool of the external MCP endpoint only: no server offers it to runs, by preset
+// or by name, and a run can't call it.
+func TestUploadURLToolIsEndpointOnly(t *testing.T) {
+	t.Parallel()
+	const space, tool = "spc_0000000000000000000000000x", "create_attachment_upload"
+	grants := []authz.Grant{{Role: authz.RoleAdmin, Domain: space}}
+	has := func(tools []*spacemanmcp.Tool) bool {
+		return slices.ContainsFunc(tools, func(tl *spacemanmcp.Tool) bool { return tl.Name == tool && tl.Class == spacemanmcp.Write })
+	}
+	if !has((&spacemanmcp.Endpoint{Cat: catalog(t)}).EndpointTools(grants)) {
+		t.Error("the endpoint does not offer it")
+	}
+	if has((&spacemanmcp.Endpoint{Cat: catalog(t)}).EndpointTools([]authz.Grant{{Role: authz.RoleViewer, Domain: space}})) {
+		t.Error("the endpoint offers it to a viewer")
+	}
+	var rec seen
+	b := &spacemanmcp.Backend{Cat: catalog(t), Handler: echo(&rec, 201, `{}`), Tokens: &fakeTokens{tok: auth.APIToken{ID: "atk_mcp", UserID: "usr_owner",
+		Grants: grants, Purpose: auth.TokenPurposeSpacemanMCP}}}
+	if err := b.Validate(gateway.SpacemanSettings{Preset: "custom", Tools: []string{tool}}); err == nil || !strings.Contains(err.Error(), "spaceman_attachment_upload") {
+		t.Errorf("a server may name it: %v", err)
+	}
+	for _, s := range []gateway.SpacemanSettings{{Preset: "admin"}, {Preset: "operate"}, {Preset: "custom", Tools: []string{tool}}} {
+		tgt := gateway.SpacemanTarget{ID: "mcp_1", Slug: "sm", Name: "SpaceMan", TokenID: "atk_mcp", Settings: s}
+		for _, tl := range b.Catalog(context.Background(), tgt) {
+			if tl.Name == "sm__"+tool {
+				t.Errorf("%+v offers it", s)
+			}
+		}
+		if _, ok := b.Class(tgt, tool, nil); ok {
+			t.Errorf("%+v classes it", s)
+		}
+		if _, err := b.Call(context.Background(), tgt, "run_c", tool, json.RawMessage(`{}`)); apperr.CodeOf(err) != apperr.CodeNotFound || rec.method != "" {
+			t.Errorf("%+v runs it: %v", s, err)
+		}
+	}
+}
+
 // The tool picker lists every offerable tool with its class and tags, marked with what the preset, named tools and
 // grants make of it: a viewer token reaches no writes, and named dangerous tools are selected but not in the preset.
 func TestBackendTools(t *testing.T) {
@@ -169,8 +206,9 @@ func TestBackendTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools) != len(catalog(t).Tools()) {
-		t.Fatalf("%d tools, want every offerable one", len(tools))
+	offerable := slices.DeleteFunc(catalog(t).Tools(), func(tl *spacemanmcp.Tool) bool { return tl.EndpointOnly != "" })
+	if len(tools) != len(offerable) {
+		t.Fatalf("%d tools, want every offerable one (%d)", len(tools), len(offerable))
 	}
 	by := map[string]gateway.SpacemanTool{}
 	for _, tl := range tools {

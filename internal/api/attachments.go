@@ -19,6 +19,8 @@ import (
 // owning space).
 var AttachmentRules = map[string]Rule{
 	"upload-attachment": InSpace(authz.AttachmentWrite),
+	// Only for API tokens (the handler); the upload itself is uploadURLs, which has no principal to check a rule with.
+	"create-attachment-upload": InSpace(authz.AttachmentWrite),
 	// An API token holding attachment:read_own instead of attachment:read reads only files handed over for the items it filed
 	// (ADR-0132).
 	"get-attachment": InSpaceOwn(authz.AttachmentRead, authz.AttachmentReadOwn),
@@ -99,6 +101,7 @@ func RegisterAttachments(svc *attachments.Service) func(api huma.API, d *Deps) {
 				}
 				return &struct{ Body *AttachmentOut }{Body: out}, nil
 			})
+		registerUploadURL(api, d, svc)
 		huma.Register(api, huma.Operation{OperationID: "get-attachment", Method: http.MethodGet, Path: "/spaces/{space_id}/attachments/{attachment_id}",
 			Summary: "Attachment metadata", Description: "The content is at the returned url. An API token with attachment:read_own instead of attachment:read " +
 				"gets only a file handed over for an inbox item it filed (requester_files), metadata and content; any other is not found.", Tags: tags},

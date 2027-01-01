@@ -20,6 +20,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
+	"github.com/aurimasniekis/go-spaceman/internal/attachments"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/auth"
 	"github.com/aurimasniekis/go-spaceman/internal/authz"
@@ -72,6 +73,8 @@ type Deps struct {
 	ExtraRules map[string]Rule
 	// Raw are plain HTTP routes (streams, downloads), authorized per space.
 	Raw []RawRoute
+	// UploadURLs serves one-time upload URLs (ADR-0134) on the main host; nil leaves their path unserved.
+	UploadURLs *attachments.Service
 	// Telegram is the Telegram channel's policy (ADR-0083): the classification of every entry point, the Mini App
 	// session resolver, per-space features and the Mini App origin. Nil refuses every Telegram principal and every
 	// Mini App request.
@@ -233,6 +236,9 @@ func (d *Deps) handler(miniapp bool) http.Handler {
 	var h http.Handler = mux
 	h = d.authenticate(h)
 	h = d.limitBody(h)
+	if !miniapp {
+		h = d.uploadURLs(h)
+	}
 	h = d.withRequest(h)
 	if miniapp {
 		h = d.telegramMode(h)

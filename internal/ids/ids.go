@@ -48,6 +48,7 @@ const (
 	Segment        = "seg"
 	Artifact       = "art"
 	Attachment     = "att"
+	Upload         = "upl" // a one-time upload URL (ADR-0134)
 	InboxItem      = "inb"
 	Task           = "tsk"
 	Message        = "msg"
