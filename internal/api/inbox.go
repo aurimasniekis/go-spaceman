@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"time"
+	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -36,6 +37,15 @@ type CreateInboxInput struct {
 	Urgency       string   `json:"urgency,omitempty" enum:"low,normal,high,urgent"`
 	AttachmentIDs []string `json:"attachment_ids,omitempty" maxItems:"20" doc:"Attachments uploaded to this space"`
 	CorrelationID string   `json:"correlation_id,omitempty" maxLength:"256"`
+}
+
+// Resolve adds to the schema's refusal of a body that is too long what to do instead. A body within the schema's limit
+// (characters) but over the inbox's (bytes) gets the same hint from the service.
+func (in *CreateInboxInput) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if utf8.RuneCountInString(in.Body) <= inbox.MaxBody {
+		return nil
+	}
+	return []error{&huma.ErrorDetail{Location: prefix.With("body"), Message: inbox.LongBodyHint}}
 }
 
 // InboxPage is a page of a space's inbox with the number of items per status.
@@ -110,7 +120,7 @@ func RegisterInbox(svc *inbox.Service) func(api huma.API, d *Deps) {
 				return &inboxItemOut{ETag: ETag(it.Version), Body: it}, nil
 			})
 		huma.Register(api, huma.Operation{OperationID: "create-inbox-item", Method: http.MethodPost, Path: "/spaces/{space_id}/inbox",
-			Summary: "Add an item to a space's inbox", Description: "The item comes from the signed-in operator. It is not a task: control decides what it becomes.",
+			Summary: "Add an item to a space's inbox", Description: "The item comes from the signed-in operator. It is not a task: control decides what it becomes. " + attachmentIDsHint,
 			Tags: tags, DefaultStatus: http.StatusCreated},
 			func(ctx context.Context, in *struct {
 				SpacePath

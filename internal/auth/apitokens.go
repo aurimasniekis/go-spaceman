@@ -306,6 +306,35 @@ func (svc *Service) RevokeAPITokenTx(ctx context.Context, tx *store.Tx, actor au
 	return nil
 }
 
+// TokenPrincipal builds the principal of a bearer API token from its ID, for work the token's holder allowed earlier (an
+// upload URL, ADR-0134). It fails like AuthenticateAPIToken: the token must be a bearer token that is neither revoked nor
+// expired, and its user enabled. Authorization is then checked as for any request with the token.
+func (svc *Service) TokenPrincipal(ctx context.Context, tokenID string) (*Principal, error) {
+	gen := svc.rev.gen.Load()
+	row, err := svc.s.R().GetAPIToken(ctx, tokenID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrUnauthorized
+	}
+	if err != nil {
+		return nil, err
+	}
+	return svc.tokenPrincipal(ctx, row, gen)
+}
+
+// tokenPrincipal is the principal of a bearer token's row, or ErrUnauthorized when the token can't be used now.
+func (svc *Service) tokenPrincipal(ctx context.Context, row db.ApiToken, gen uint64) (*Principal, error) {
+	now := svc.opts.Clock.Now()
+	if row.Purpose != "" || row.RevokedAt.Valid || !now.Before(time.UnixMicro(row.ExpiresAt)) {
+		return nil, ErrUnauthorized
+	}
+	op, err := svc.Get(ctx, row.UserID)
+	if err != nil || !op.Enabled {
+		return nil, ErrUnauthorized
+	}
+	return &Principal{User: op, SessionID: row.ID, TokenID: row.ID, TokenParentID: row.ParentTokenID.String, Method: MethodToken,
+		AuthAt: now, ExpiresAt: time.UnixMicro(row.ExpiresAt), revGen: gen}, nil
+}
+
 // AuthenticateAPIToken resolves a bearer token to a principal acting for the creating user, authorized as both the token
 // and the user. Unknown, revoked and expired tokens, tokens whose user is disabled and internal tokens (ADR-0063) all
 // fail with the same error.
@@ -331,20 +360,18 @@ func (svc *Service) AuthenticateAPIToken(ctx context.Context, token, ip string) 
 		row, found = r, true
 		break
 	}
-	now := svc.opts.Clock.Now()
-	if !found || row.Purpose != "" || row.RevokedAt.Valid || !now.Before(time.UnixMicro(row.ExpiresAt)) {
+	if !found {
 		return nil, ErrUnauthorized
 	}
-	op, err := svc.Get(ctx, row.UserID)
-	if err != nil || !op.Enabled {
-		return nil, ErrUnauthorized
+	p, err := svc.tokenPrincipal(ctx, row, gen)
+	if err != nil {
+		return nil, err
 	}
-	if !row.LastUsedAt.Valid || now.Sub(time.UnixMicro(row.LastUsedAt.Int64)) >= apiTokenTouchEvery {
+	if now := p.AuthAt; !row.LastUsedAt.Valid || now.Sub(time.UnixMicro(row.LastUsedAt.Int64)) >= apiTokenTouchEvery {
 		_ = svc.s.W().TxNamed(ctx, "auth.touch_api_token", func(tx *store.Tx) error {
 			return tx.Q.TouchAPIToken(ctx, db.TouchAPITokenParams{Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true},
 				Ip: sql.NullString{String: ip, Valid: ip != ""}, ID: row.ID, Since: sql.NullInt64{Int64: tx.Now.Add(-apiTokenTouchEvery).UnixMicro(), Valid: true}})
 		})
 	}
-	return &Principal{User: op, SessionID: row.ID, TokenID: row.ID, TokenParentID: row.ParentTokenID.String, Method: MethodToken,
-		AuthAt: now, ExpiresAt: time.UnixMicro(row.ExpiresAt), revGen: gen}, nil
+	return p, nil
 }

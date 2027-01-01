@@ -207,7 +207,7 @@ func RegisterQueue(svc *queue.Service, ib *inbox.Service) func(api huma.API, d *
 				return out, nil
 			})
 		huma.Register(api, huma.Operation{OperationID: "create-task", Method: http.MethodPost, Path: "/spaces/{space_id}/tasks", Summary: "Add a task to the queue",
-			Description: "Priority and the queue policy decide where it is inserted.", Tags: tags, DefaultStatus: http.StatusCreated},
+			Description: "Priority and the queue policy decide where it is inserted. " + attachmentIDsHint, Tags: tags, DefaultStatus: http.StatusCreated},
 			func(ctx context.Context, in *struct {
 				SpacePath
 				IdempotencyKey

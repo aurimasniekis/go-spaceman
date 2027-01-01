@@ -213,6 +213,7 @@ Administrative API for SpaceMan. Browser sessions use a session cookie and send 
 
 | Method | Path | Operation | Summary |
 |---|---|---|---|
+| `POST` | `/spaces/{space_id}/attachment-uploads` | `create-attachment-upload` | Open a one-time URL to upload an attachment |
 | `POST` | `/spaces/{space_id}/attachments` | `upload-attachment` | Upload an attachment |
 | `GET` | `/spaces/{space_id}/attachments/{attachment_id}` | `get-attachment` | Attachment metadata |
 

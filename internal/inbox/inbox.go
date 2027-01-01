@@ -57,6 +57,9 @@ const (
 	MaxDedupKey    = 256 // bytes, for dedup and correlation keys
 )
 
+// LongBodyHint ends the refusal of a body that is longer than MaxBody.
+const LongBodyHint = "put a long text in a file, upload it as an attachment and name its ID in attachment_ids"
+
 var (
 	sourceKinds = map[string]bool{"operator": true, "worker": true, "human_response": true, "dreamer": true, "kb": true, "cross_space": true, "event": true, "webhook": true, "schedule": true}
 	urgencies   = map[string]bool{"low": true, "normal": true, "high": true, "urgent": true}
@@ -163,7 +166,7 @@ func (in *CreateInput) normalize() error {
 		v.Add("content_type", "must be text/markdown or application/json")
 	}
 	if len(in.Body) > MaxBody {
-		v.Add("body", "must be at most 200000 bytes")
+		v.Add("body", "must be at most 200000 bytes: "+LongBodyHint)
 	}
 	if !utf8.ValidString(in.Body) {
 		v.Add("body", "must be UTF-8")

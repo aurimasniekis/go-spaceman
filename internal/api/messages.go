@@ -160,7 +160,7 @@ func RegisterMessages(svc *messages.Service) func(api huma.API, d *Deps) {
 				return &struct{ Body *messages.Message }{Body: m}, nil
 			})
 		huma.Register(api, huma.Operation{OperationID: "send-message", Method: http.MethodPost, Path: "/spaces/{space_id}/messages",
-			Summary: "Send a durable message to control, a role or a run", Description: "The recipient is notified when its program is idle and reads it through its tools.",
+			Summary: "Send a durable message to control, a role or a run", Description: "The recipient is notified when its program is idle and reads it through its tools. " + attachmentIDsHint,
 			Tags: tags, DefaultStatus: http.StatusCreated},
 			func(ctx context.Context, in *struct {
 				SpacePath
@@ -211,7 +211,7 @@ func RegisterMessages(svc *messages.Service) func(api huma.API, d *Deps) {
 				return &struct{ Body *messages.Message }{Body: m}, nil
 			})
 		huma.Register(api, huma.Operation{OperationID: "reply-message", Method: http.MethodPost, Path: "/spaces/{space_id}/messages/{message_id}/reply",
-			Summary: "Reply to an agent's message", Description: "A reply to a request resolves it.", Tags: tags, DefaultStatus: http.StatusCreated},
+			Summary: "Reply to an agent's message", Description: "A reply to a request resolves it. " + attachmentIDsHint, Tags: tags, DefaultStatus: http.StatusCreated},
 			func(ctx context.Context, in *struct {
 				MessagePath
 				Body struct {

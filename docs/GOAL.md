@@ -582,7 +582,8 @@ SM-EVT-021…028 are **planned and partly built**
 ### SM-ATT — Rich content and attachments (operator addition, §9)
 - SM-ATT-001 Inbox items, tasks, human actions, comments and messages hold a Markdown body (`text/markdown`, canonical) plus attachments.
 - SM-ATT-002 Users can paste or drop images and files, or attach them, when creating or replying. Attachments are stored in the artifact store
-  with sha256, size, sniffed MIME type, original name, uploader and space, under per-space quotas and size limits.
+  with sha256, size, sniffed MIME type, original name, uploader and space, under per-space quotas and size limits. The holder of an
+  API token, such as an MCP client, can have one file uploaded through a one-time URL without the token (ADR-0134).
 - SM-ATT-003 Item composition uses a TipTap editor (open-source extensions only): Markdown, links, images, file attachments, task lists, code
   blocks, tables. It serializes to Markdown and never stores raw HTML. Display goes through a sanitizing Markdown renderer.
 - SM-ATT-004 Attachments are served safely: `Content-Disposition: attachment` except for an allowlist of raster image types, no inline

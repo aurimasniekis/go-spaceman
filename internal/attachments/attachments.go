@@ -121,11 +121,22 @@ func (svc *Service) Upload(ctx context.Context, actor audit.Actor, spaceID, name
 // UploadWith is Upload for a request that used an API token ("" for none): the token is recorded, so that CheckOwn
 // recognizes its uploads.
 func (svc *Service) UploadWith(ctx context.Context, actor audit.Actor, tokenID, spaceID, name string, r io.Reader) (*Attachment, error) {
+	return svc.upload(ctx, actor, tokenID, spaceID, name, "", r, nil)
+}
+
+// upload is UploadWith with a type the uploader claims (contentType) and, unless nil, a check of the written content
+// before it is recorded.
+func (svc *Service) upload(ctx context.Context, actor audit.Actor, tokenID, spaceID, name, hint string, r io.Reader, check func(Content) error) (*Attachment, error) {
 	c, err := svc.WriteContent(ctx, r)
 	if err != nil {
 		return nil, err
 	}
-	a := svc.Prepare(actor, spaceID, name, c, "")
+	if check != nil {
+		if err := check(c); err != nil {
+			return nil, err
+		}
+	}
+	a := svc.Prepare(actor, spaceID, name, c, hint)
 	a.UploadedToken = tokenID
 	return svc.register(ctx, actor, a)
 }
@@ -332,12 +343,15 @@ func ByOwners(ctx context.Context, q *db.Queries, ownerKind string, ownerIDs []s
 	return out, nil
 }
 
-// GC removes uploads that nothing referenced within UnreferencedGrace, then content no upload points to. A file handed to a
-// requester is not unreferenced, nor is one taken back within UnreferencedGrace (ADR-0132). Content
-// touched within the last hour is kept (a concurrent upload of the same bytes).
+// GC removes expired upload URLs and uploads that nothing referenced within UnreferencedGrace, then content no upload
+// points to. A file handed to a requester is not unreferenced, nor is one taken back within UnreferencedGrace (ADR-0132).
+// Content touched within the last hour is kept (a concurrent upload of the same bytes).
 func (svc *Service) GC(ctx context.Context) (removedRows int64, removedBlobs int, err error) {
 	now := svc.o.Clock.Now()
 	err = svc.s.W().TxNamed(ctx, "attachments.gc", func(tx *store.Tx) error {
+		if _, err := tx.Q.DeleteExpiredAttachmentUploads(ctx, now.UnixMicro()); err != nil {
+			return err
+		}
 		removedRows, err = tx.Q.DeleteUnreferencedAttachments(ctx, now.Add(-UnreferencedGrace).UnixMicro())
 		return err
 	})

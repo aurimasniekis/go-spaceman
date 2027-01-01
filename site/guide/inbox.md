@@ -85,6 +85,14 @@ image that is a link stays a link.
 
 In the Telegram Mini App there is no **Open in new tab**, and **Download** uses a one-time link.
 
+Ways to upload:
+
+- In the web UI, paste, drop or attach a file in the text editor.
+- On the command line, [`spaceman attachment upload`](../reference/cli/attachment).
+- Over the API, `upload-attachment`.
+- From your own MCP client, a one-time upload URL ([Attaching a file](./mcp-endpoint#attaching-a-file)).
+- Agents use [`spaceman_attachment_upload`](./agent-tools#uploading-files).
+
 What can be uploaded:
 
 - Uploads are limited to `http.max_upload_bytes` (25 MiB by default) each and `artifacts.space_quota_bytes` (1 GiB) per

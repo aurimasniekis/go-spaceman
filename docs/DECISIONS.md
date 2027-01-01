@@ -3261,7 +3261,8 @@
 - **Status:** **Accepted**, 2026-11-08 (proposed 2026-11-07). The operator's decisions are recorded with the design;
   question numbers (Q1–Q9) refer to the questions of the admin MCP plan. The operator's decisions of 2026-11-08 on the
   security review (SR-MCP-01) and the final review (F1, F2, F6) are listed under §Operator decisions on the reviews
-  below; none of them changes behaviour.
+  below; none of them changes behaviour. Amended by ADR-0134: the external endpoint, but no run, gets one tool that returns
+  a one-time secret (`create_attachment_upload`).
   Implemented so far: migration 0044, the internal token and its principal, the audit attribution and the approver
   exclusion (AM-2); the tool catalog, classification and in-process executor (AM-3, AM-4); the gateway kind with its
   create, edit and re-issue operations, `approvals.Require` and the wiring in central (AM-5); the CLI (AM-6); the
@@ -11799,3 +11800,69 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
 - **Rejected:** taking `Stop` for idle (above); answering the terminal query faster or again (it is herdr-core's, and Claude
   Code asks once); restarting such a run by itself (it would cut off a working turn); reading the screen (SM-RUN-002);
   typing into a turn known from the hooks (nothing would check for an open permission dialog).
+
+### ADR-0134 — One-time upload URLs: an API token's holder lets one file be uploaded without the token (security-relevant change)
+
+- **Status:** Accepted, 2027-01-01 (operator request). Implemented and tested with simulated evidence, curl included.
+  **Security-relevant change:** central serves a new address without sign-in, and one tool of the external MCP endpoint
+  returns a one-time secret. Amends ADR-0063.
+- **Context:** over the external MCP endpoint `create_inbox_item` and others take `attachment_ids`, but no tool makes an
+  attachment: `upload-attachment` is multipart, and tools carry JSON only. The bytes of a file shouldn't pass through a model
+  anyway. The machine with the file usually has a shell, but the model doesn't know the API token of its MCP client.
+- **Decision:** `create-attachment-upload` (`POST /spaces/{space_id}/attachment-uploads`: name, exact size, optional type and
+  SHA-256) needs `attachment:write`. It returns `url`, `authorization`, `expires_at`, `max_bytes` and `curl`. One
+  `PUT /api/v1/attachment-uploads/{id}` with the file as its body and that `Authorization` header stores it through the same
+  code as `upload-attachment` (`attachments.Service`: sniffing, size limit, quota, clean-up after 24 hours, audit) and gives
+  the same answer.
+  1. **The credential.** 256 random bits with the prefix `spaceman_up_`. Only the SHA-256 is stored (a hash is enough for a
+     random secret, as for session tokens), in table `attachment_uploads` with the space, user, API token, name, size, type and
+     SHA-256 it is for. The uploader chooses none of these. It is valid for 10 minutes, and no other check of a bearer accepts it.
+     - *What uses it up:* the start of the upload. One `DELETE` of the row takes it before the first byte of the body is
+       read, so of parallel uploads exactly one goes on. Whatever happens after that (broken off, too slow, wrong size or
+       content, a restart of central) the URL is gone, and a new one costs one call.
+     - *What doesn't:* a refusal before that point (a declared length that differs from the size, an archived space, a full
+       quota). Nothing was read then, and the URL still ends after its 10 minutes.
+     - The upload must start before the URL expires. It may then take as long as any upload (`UploadBodyReadTimeout`).
+  2. **Checked again at the upload,** as of then: the API token is neither revoked nor expired, its user is enabled, and both
+     still have `attachment:write` in the space. This is done before the body is read and again when all of it has arrived,
+     right before the attachment is recorded. The space follows the rules of `upload-attachment`: paused takes files, archived
+     refuses them; purging a space deletes its upload URLs.
+  3. **Whose file it is.** `uploaded_by` and `uploaded_token_id` are the user and API token that opened the URL, so the
+     own-file checks of ADR-0132 hold as if the token had uploaded it itself. **Only API tokens open upload URLs.** A session, the
+     root token and a Telegram principal are refused: a URL from a session would outlive its sign-out, would belong to no
+     token, and the web UI uploads directly.
+  4. **Reachable without sign-in, so bounded.** Before the secret is known to be right, a request costs one indexed read and its
+     body isn't used (Go's HTTP server may discard up to 256 KiB of it to keep the connection, as on every route). Unknown, used and expired URLs, a wrong secret, and all of point 2's user, token and permission
+     checks give the same 404. Failed requests are limited per address like failed bearer authentications (20 a minute, then
+     429). As with webhook sources, the limit changes only the answer of requests that fail, so nobody can block the holder of a
+     good URL. After the secret, the request is bound like an upload with the token: size, time and idle limits. A token has at
+     most 10 open URLs. Expired rows go with the hourly clean-up of attachments.
+  5. **Not in logs.** The secret is in the `Authorization` header and not in the URL. SpaceMan has no access log and labels its
+     metrics with route patterns, but a reverse proxy in front of it usually logs paths and seldom this header. curl also drops
+     the header when it follows a redirect to another host. The price is one `-H` in the command. The URL's ID is no secret, and
+     names the upload in our log and audit. The secret is in no error text, log, trace, audit event or stored idempotent answer
+     (a repeated `Idempotency-Key` is refused, as for API tokens). `attachment.upload_url_created` records space, name, size
+     and expiry; `attachment.uploaded` follows as for every upload, with the actor and channel that opened the URL.
+  6. **The command** holds no text of the caller: the local file is the placeholder `PATH_TO_FILE`, since the server doesn't know
+     its path, and the file's name isn't in it. The rest is quoted for a POSIX shell. `--globoff` keeps curl from reading
+     brackets in a path as a pattern.
+  7. **MCP.** Operations that return a secret are excluded because that secret is lasting authority that would stay in a
+     model's context. This one is class **write** on the external endpoint: its secret adds one file of a fixed name and size to a
+     space the same token may write to anyway, once, within 10 minutes. It reads nothing, and it is less than the calls the model
+     can already make. **Runs inside a space don't get it,** whatever their SpaceMan MCP server's settings: they have
+     `spaceman_attachment_upload`, and a secret would end up in their transcripts and recordings. The catalog marks the tool as
+     endpoint-only, and the API refuses the internal tokens of such servers as well.
+  8. **The address** is `public_url` and never comes from a request header. Central doesn't start without one; if it were
+     missing, the operation would answer 409. The path is below `/api/v1/`, so it is reachable wherever the MCP endpoint is.
+     The Mini App host doesn't serve it. **Browsers are refused** (`Origin` or `Sec-Fetch-*`, as on the MCP endpoint), a
+     preflight gets 405, and no CORS header is ever sent.
+- **Migration 0104** adds the table and changes nothing else. It is forward-only.
+- **Residual risk:**
+  - Whoever gets the command within its 10 minutes can upload another file of the same size in place of the right one. With
+    `sha256` given, they can't. The secret also shows in the process list of the uploader's machine while curl runs.
+  - Between the last check and the record lie milliseconds in which a revocation is missed, as in every request.
+  - A backup holds the hashes of open URLs. Restored within 10 minutes, it makes a used one valid again until it expires.
+- **Rejected:** the secret in the path (above); base64 content in the tool's arguments (the bytes would go through the model);
+  keeping the URL usable after a failed upload (two uploads could then race, and a holder could try for 10 minutes); keeping
+  used rows to tell "used" from "unknown" (the caller needs a new URL either way); multipart (the name is fixed, and a raw
+  body's length can be checked before it is read).

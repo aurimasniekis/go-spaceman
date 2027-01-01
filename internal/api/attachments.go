@@ -19,6 +19,8 @@ import (
 // owning space).
 var AttachmentRules = map[string]Rule{
 	"upload-attachment": InSpace(authz.AttachmentWrite),
+	// Only for API tokens (the handler); the upload itself is uploadURLs, which has no principal to check a rule with.
+	"create-attachment-upload": InSpace(authz.AttachmentWrite),
 	// An API token holding attachment:read_own instead of attachment:read reads only files handed over for the items it filed
 	// (ADR-0132).
 	"get-attachment": InSpaceOwn(authz.AttachmentRead, authz.AttachmentReadOwn),
@@ -63,6 +65,10 @@ func (d *Deps) checkAttachments(ctx context.Context, spaceID string, ids []strin
 	return attachments.CheckOwn(ctx, d.Store.R(), spaceID, user, p.TokenID, d.Authz.AllowedAll(p.Subjects(), spaceID, authz.AttachmentReadOwn), ids)
 }
 
+// attachmentIDsHint ends the description of every operation that takes attachment_ids: how a caller gets one.
+const attachmentIDsHint = "An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, " +
+	"over the API use upload-attachment (a run in a space uses spaceman_attachment_upload)."
+
 // UploadBodyReadTimeout is the total time an attachment upload's body may take to arrive. Every other operation keeps
 // huma's 5 s default; an upload of up to http.max_upload_bytes (25 MiB by default) needs more, and 10 minutes is a
 // floor of about 43 KiB/s at that size. The idle bound (http.read_idle_timeout) still applies to each read within it.
@@ -99,6 +105,7 @@ func RegisterAttachments(svc *attachments.Service) func(api huma.API, d *Deps) {
 				}
 				return &struct{ Body *AttachmentOut }{Body: out}, nil
 			})
+		registerUploadURL(api, d, svc)
 		huma.Register(api, huma.Operation{OperationID: "get-attachment", Method: http.MethodGet, Path: "/spaces/{space_id}/attachments/{attachment_id}",
 			Summary: "Attachment metadata", Description: "The content is at the returned url. An API token with attachment:read_own instead of attachment:read " +
 				"gets only a file handed over for an inbox item it filed (requester_files), metadata and content; any other is not found.", Tags: tags},
