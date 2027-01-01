@@ -73,11 +73,11 @@ const RestoredSourceReason = "restored from a backup"
 // ApplyPendingRestore applies the post-restore rules once, on the first start after Restore (SM-STORE-006), in one
 // write transaction: every active space is paused (hold); every space's lease is revoked and its generation advanced by
 // LeaseGenerationStep, so the next grant fences everything issued before; runs that were active are marked unknown
-// with desired state stopped; unacknowledged node commands are cancelled and run credentials revoked; every event
-// subscription but a webhook source's gets a new cursor that replays from its oldest stored delivery (never skipping an
-// event, ingestion deduplicates); every webhook source is disabled; approvals that were approved with uses left are
-// revoked (their use after the backup is unknown), while pending approvals and open human actions are kept; relocations in
-// progress are ended without touching a folder; backup runs in progress are marked interrupted. The state is recorded under
+// with desired state stopped; unacknowledged node commands are cancelled and run credentials revoked; open upload URLs
+// are dropped; every event subscription but a webhook source's gets a new cursor that replays from its oldest stored
+// delivery (never skipping an event, ingestion deduplicates); every webhook source is disabled; approvals that were
+// approved with uses left are revoked (their use after the backup is unknown), while pending approvals and open human
+// actions are kept; relocations in progress are ended without touching a folder; backup runs in progress are marked interrupted. The state is recorded under
 // SettingRestored and audited. It returns nil when no restore is pending.
 func ApplyPendingRestore(ctx context.Context, st *store.Store, aw *audit.Writer, ch *changefeed.Recorder) (*RestoreState, error) {
 	pend, err := st.R().GetSetting(ctx, SettingRestorePending)
@@ -146,6 +146,8 @@ func ApplyPendingRestore(ctx context.Context, st *store.Store, aw *audit.Writer,
 				[]any{"restored from a backup: uses after the backup are unknown; request the approval again", now}},
 			// Who waited for a worker slot at the time of the backup says nothing about now (ADR-0131). Reservations stay.
 			{&ignored, `DELETE FROM node_slot_requests`, nil},
+			// An upload URL used up after the backup is open again in it (ADR-0134).
+			{&ignored, `DELETE FROM attachment_uploads`, nil},
 			{&ignored, `UPDATE backups SET state = CASE WHEN id = ? THEN 'succeeded' ELSE 'interrupted' END, finished_at = coalesce(finished_at, ?),
 				error = CASE WHEN id = ? THEN error ELSE 'interrupted by a restore' END WHERE state = 'running'`, []any{p.BackupID, now, p.BackupID}},
 		} {

@@ -34046,7 +34046,7 @@
         ]
       },
       "post": {
-        "description": "The requester is the signed-in operator. A repeated dedup key returns the original. An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, over the API use upload-attachment (a run in a space uses spaceman_attachment_upload).",
+        "description": "The requester is the signed-in operator. A repeated dedup key returns the original. An attachment ID comes from uploading the file: a run in a space uses spaceman_attachment_upload; other clients call create_attachment_upload and send the file there (MCP), or use upload-attachment (API).",
         "operationId": "create-human-action",
         "parameters": [
           {
@@ -34381,7 +34381,7 @@
     },
     "/spaces/{space_id}/human-actions/{action_id}/clarify": {
       "post": {
-        "description": "The action stays pending. The question is kept as a clarification comment; an agent requester receives a durable clarification notification routed like a response and answers with a reply comment. A clarification is never a response. An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, over the API use upload-attachment (a run in a space uses spaceman_attachment_upload).",
+        "description": "The action stays pending. The question is kept as a clarification comment; an agent requester receives a durable clarification notification routed like a response and answers with a reply comment. A clarification is never a response. An attachment ID comes from uploading the file: a run in a space uses spaceman_attachment_upload; other clients call create_attachment_upload and send the file there (MCP), or use upload-attachment (API).",
         "operationId": "clarify-human-action",
         "parameters": [
           {
@@ -34450,7 +34450,7 @@
     },
     "/spaces/{space_id}/human-actions/{action_id}/comments": {
       "post": {
-        "description": "Comments are discussion and never count as a response. A comment on a pending action an agent asked is also a durable comment notice to that agent, routed like a response; the action stays pending. An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, over the API use upload-attachment (a run in a space uses spaceman_attachment_upload).",
+        "description": "Comments are discussion and never count as a response. A comment on a pending action an agent asked is also a durable comment notice to that agent, routed like a response; the action stays pending. An attachment ID comes from uploading the file: a run in a space uses spaceman_attachment_upload; other clients call create_attachment_upload and send the file there (MCP), or use upload-attachment (API).",
         "operationId": "comment-human-action",
         "parameters": [
           {
@@ -34665,7 +34665,7 @@
     },
     "/spaces/{space_id}/human-actions/{action_id}/respond": {
       "post": {
-        "description": "Outcomes depend on the type: question → answered, approval → approved or denied (needs approval:decide), todo → completed, message → acknowledged. Responses are final; of concurrent responses exactly one wins. An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, over the API use upload-attachment (a run in a space uses spaceman_attachment_upload).",
+        "description": "Outcomes depend on the type: question → answered, approval → approved or denied (needs approval:decide), todo → completed, message → acknowledged. Responses are final; of concurrent responses exactly one wins. An attachment ID comes from uploading the file: a run in a space uses spaceman_attachment_upload; other clients call create_attachment_upload and send the file there (MCP), or use upload-attachment (API).",
         "operationId": "respond-human-action",
         "parameters": [
           {
@@ -35414,7 +35414,7 @@
         ]
       },
       "post": {
-        "description": "The item comes from the signed-in operator. It is not a task: control decides what it becomes. An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, over the API use upload-attachment (a run in a space uses spaceman_attachment_upload).",
+        "description": "The item comes from the signed-in operator. It is not a task: control decides what it becomes. An attachment ID comes from uploading the file: a run in a space uses spaceman_attachment_upload; other clients call create_attachment_upload and send the file there (MCP), or use upload-attachment (API).",
         "operationId": "create-inbox-item",
         "parameters": [
           {
@@ -37332,7 +37332,7 @@
         ]
       },
       "post": {
-        "description": "The recipient is notified when its program is idle and reads it through its tools. An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, over the API use upload-attachment (a run in a space uses spaceman_attachment_upload).",
+        "description": "The recipient is notified when its program is idle and reads it through its tools. An attachment ID comes from uploading the file: a run in a space uses spaceman_attachment_upload; other clients call create_attachment_upload and send the file there (MCP), or use upload-attachment (API).",
         "operationId": "send-message",
         "parameters": [
           {
@@ -37558,7 +37558,7 @@
     },
     "/spaces/{space_id}/messages/{message_id}/reply": {
       "post": {
-        "description": "A reply to a request resolves it. An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, over the API use upload-attachment (a run in a space uses spaceman_attachment_upload).",
+        "description": "A reply to a request resolves it. An attachment ID comes from uploading the file: a run in a space uses spaceman_attachment_upload; other clients call create_attachment_upload and send the file there (MCP), or use upload-attachment (API).",
         "operationId": "reply-message",
         "parameters": [
           {
@@ -41336,7 +41336,7 @@
         ]
       },
       "post": {
-        "description": "Priority and the queue policy decide where it is inserted. An attachment ID comes from uploading the file: over MCP open a URL with create_attachment_upload and send the file there, over the API use upload-attachment (a run in a space uses spaceman_attachment_upload).",
+        "description": "Priority and the queue policy decide where it is inserted. An attachment ID comes from uploading the file: a run in a space uses spaceman_attachment_upload; other clients call create_attachment_upload and send the file there (MCP), or use upload-attachment (API).",
         "operationId": "create-task",
         "parameters": [
           {
