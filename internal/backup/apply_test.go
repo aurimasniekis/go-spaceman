@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/aurimasniekis/go-spaceman/internal/attachments"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
 	"github.com/aurimasniekis/go-spaceman/internal/backup"
 	"github.com/aurimasniekis/go-spaceman/internal/changefeed"
@@ -22,14 +24,22 @@ import (
 func TestApplyPendingRestore(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	// An upload URL was open when the backup was taken (ADR-0134).
+	up, secret, err := attachments.New(f.st, nil, f.aw, attachments.Options{}).OpenUploadURL(f.ctx, audit.System,
+		attachments.UploadGrant{SpaceID: f.spaceID, UserID: "usr_1", TokenID: "tok_1", Name: "report.txt", Size: 1})
+	must(t, err)
 	out := filepath.Join(t.TempDir(), "b")
 	m := f.create(out).Manifest
 	must(t, f.st.Close())
 	target := filepath.Join(t.TempDir(), "restored")
-	_, err := backup.Restore(f.ctx, out, backup.RestoreOptions{DataDir: target, KEK: f.kek, Git: f.git})
+	_, err = backup.Restore(f.ctx, out, backup.RestoreOptions{DataDir: target, KEK: f.kek, Git: f.git})
 	must(t, err)
 
 	st := storetest.Open(t, storetest.WithDir(target))
+	uploads := attachments.New(st, nil, nil, attachments.Options{})
+	if _, err := uploads.FindUploadURL(f.ctx, up.ID, secret); err != nil {
+		t.Fatalf("the backup does not hold the upload URL: %v", err)
+	}
 	// Inquiries were on and one was queued when the backup was taken (ADR-0130).
 	must(t, st.W().TxNamed(f.ctx, "test.inquiries", func(tx *store.Tx) error {
 		if _, err := tx.SQL.ExecContext(f.ctx, `INSERT INTO inquiry_settings (space_id, enabled, max_level, review_mode, running_max, unfinished_max,
@@ -68,6 +78,14 @@ func TestApplyPendingRestore(t *testing.T) {
 		rs.CommandsCancelled != 1 || rs.RunCredentialsRevoked != 1 || rs.ApprovalsRevoked != 1 || rs.PendingApprovals != 1 ||
 		rs.RelocationsEnded != 1 {
 		t.Fatalf("restore state: %+v", rs)
+	}
+	if _, err := uploads.FindUploadURL(f.ctx, up.ID, secret); !errors.Is(err, attachments.ErrUploadURL) {
+		t.Errorf("upload URL after the restore: %v, want refused", err)
+	}
+	var open int
+	must(t, st.ReadDB().QueryRowContext(f.ctx, `SELECT count(*) FROM attachment_uploads`).Scan(&open))
+	if open != 0 {
+		t.Errorf("%d upload URLs left after the restore", open)
 	}
 	var state, mode string
 	must(t, st.ReadDB().QueryRowContext(f.ctx, `SELECT state, pause_mode FROM spaces WHERE id = ?`, f.spaceID).Scan(&state, &mode))

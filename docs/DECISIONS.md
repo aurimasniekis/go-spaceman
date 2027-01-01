@@ -11832,7 +11832,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      root token and a Telegram principal are refused: a URL from a session would outlive its sign-out, would belong to no
      token, and the web UI uploads directly.
   4. **Reachable without sign-in, so bounded.** Before the secret is known to be right, a request costs one indexed read and its
-     body isn't used (Go's HTTP server may discard up to 256 KiB of it to keep the connection, as on every route). Unknown, used and expired URLs, a wrong secret, and all of point 2's user, token and permission
+     body isn't read: over HTTP/1 central's body read guard (T-43) closes the connection after the refusal, over HTTP/2 the
+     stream is reset. Unknown, used and expired URLs, a wrong secret, and all of point 2's user, token and permission
      checks give the same 404. Failed requests are limited per address like failed bearer authentications (20 a minute, then
      429). As with webhook sources, the limit changes only the answer of requests that fail, so nobody can block the holder of a
      good URL. After the secret, the request is bound like an upload with the token: size, time and idle limits. A token has at
@@ -11861,7 +11862,8 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   - Whoever gets the command within its 10 minutes can upload another file of the same size in place of the right one. With
     `sha256` given, they can't. The secret also shows in the process list of the uploader's machine while curl runs.
   - Between the last check and the record lie milliseconds in which a revocation is missed, as in every request.
-  - A backup holds the hashes of open URLs. Restored within 10 minutes, it makes a used one valid again until it expires.
+  - A backup holds the hashes of open URLs, also of ones used after it was taken. The first start after a restore deletes
+    them all (SM-STORE-006).
 - **Rejected:** the secret in the path (above); base64 content in the tool's arguments (the bytes would go through the model);
   keeping the URL usable after a failed upload (two uploads could then race, and a holder could try for 10 minutes); keeping
   used rows to tell "used" from "unknown" (the caller needs a new URL either way); multipart (the name is fixed, and a raw
