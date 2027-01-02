@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/aurimasniekis/go-spaceman/internal/harness"
 	"github.com/aurimasniekis/go-spaceman/internal/harness/dist"
@@ -161,8 +162,61 @@ func (c *Config) Validate() error {
 			v.add("%s must not use the host of telegram.miniapp_host (%s): central would route the webhook to the Mini App, which answers 404", w.name, h)
 		}
 	}
+	v.mcpOAuth(c)
 	return v.err()
 }
+
+// mcpOAuth validates mcp.oauth (ADR-0135). The lists are checked even while it is off.
+func (v *validator) mcpOAuth(c *Config) {
+	o := c.MCP.OAuth
+	seen := map[string]bool{}
+	for _, raw := range o.ClientMetadataURLs {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || strings.Trim(u.Path, "/") == "" || strings.ContainsAny(raw, "?# \\") {
+			v.add("mcp.oauth.client_metadata_urls must be https URLs with a path and no credentials, query or fragment, got %q", raw)
+		}
+		if seen[raw] {
+			v.add("mcp.oauth.client_metadata_urls lists %q twice", raw)
+		}
+		seen[raw] = true
+	}
+	for i, cl := range o.Clients {
+		name := strings.TrimSpace(cl.Name)
+		switch {
+		case !reMCPClientID.MatchString(cl.ID):
+			v.add("mcp.oauth.clients[%d].id must match %s, got %q", i, reMCPClientID, cl.ID)
+		case seen[cl.ID]:
+			v.add("mcp.oauth.clients has the id %q twice", cl.ID)
+		}
+		seen[cl.ID] = true
+		if name == "" || utf8.RuneCountInString(name) > 100 || strings.ContainsFunc(name, unicode.IsControl) {
+			v.add("mcp.oauth.clients[%d].name must be 1-100 characters without control characters", i)
+		}
+		if len(cl.RedirectURIs) == 0 {
+			v.add("mcp.oauth.clients[%d].redirect_uris needs at least one URI", i)
+		}
+		for _, raw := range cl.RedirectURIs {
+			u, err := url.Parse(raw)
+			if err != nil || u.Host == "" || u.User != nil || strings.Contains(raw, "#") ||
+				(u.Scheme != "https" && (u.Scheme != "http" || !slices.Contains([]string{"localhost", "127.0.0.1", "::1"}, u.Hostname()))) {
+				v.add("mcp.oauth.clients[%d].redirect_uris must be https, or http on localhost, 127.0.0.1 or [::1], without credentials or a fragment, got %q", i, raw)
+			}
+		}
+	}
+	if !o.Enabled {
+		return
+	}
+	// The address is the identity of the authorization server and part of every connection.
+	if u, err := url.Parse(c.PublicURL); err != nil || strings.Trim(u.Path, "/") != "" || (u.Scheme != "https" && !isLoopback(u.Hostname())) {
+		v.add("mcp.oauth.enabled needs a public_url without a path, over https (http only on localhost)")
+	}
+	if len(o.ClientMetadataURLs)+len(o.Clients) == 0 {
+		v.add("mcp.oauth.enabled needs a client in client_metadata_urls or clients")
+	}
+}
+
+// reMCPClientID bounds the ID of an OAuth client entered by hand.
+var reMCPClientID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 // reSource bounds events.outbound.source: it is sent as ce-source and as a header value.
 var reSource = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)

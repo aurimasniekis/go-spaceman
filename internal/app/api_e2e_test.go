@@ -53,6 +53,12 @@ func newHarnessLogged(t *testing.T, log *slog.Logger, mod func(*config.Config)) 
 // handlers).
 func newHarnessFull(t *testing.T, log *slog.Logger, mod func(*config.Config), pre func(*app.Central)) *harness {
 	t.Helper()
+	return newHarnessOpts(t, log, mod, nil, pre)
+}
+
+// newHarnessOpts is newHarnessFull with central's options adjusted by opt.
+func newHarnessOpts(t *testing.T, log *slog.Logger, mod func(*config.Config), opt func(*app.Options), pre func(*app.Central)) *harness {
+	t.Helper()
 	dir := t.TempDir()
 	cfg := config.Default()
 	cfg.Mode = config.ModeDevelopment
@@ -76,7 +82,11 @@ func newHarnessFull(t *testing.T, log *slog.Logger, mod func(*config.Config), pr
 		t.Fatal(err)
 	}
 	storetest.Seed(t, cfg.DataDir)
-	c, err := app.OpenCentral(context.Background(), cfg, log, app.Options{Clock: clk, Environ: []string{}, StoreReaders: storetest.Readers, MCPCatalog: sharedMCPCatalog})
+	opts := app.Options{Clock: clk, Environ: []string{}, StoreReaders: storetest.Readers, MCPCatalog: sharedMCPCatalog}
+	if opt != nil {
+		opt(&opts)
+	}
+	c, err := app.OpenCentral(context.Background(), cfg, log, opts)
 	if err != nil {
 		t.Fatal(err)
 	}

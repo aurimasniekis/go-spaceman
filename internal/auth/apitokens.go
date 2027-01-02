@@ -52,12 +52,15 @@ type APIToken struct {
 	ParentTokenID string `json:"parent_token_id,omitempty"`
 	// Purpose is set for internal tokens (ADR-0063), which have no secret and can never be used as a bearer.
 	Purpose string `json:"purpose,omitempty"`
+	// MCPClientID is the OAuth client this row is the connection of (ADR-0135); such a row has no secret and is refused
+	// as a bearer.
+	MCPClientID string `json:"mcp_client_id,omitempty"`
 }
 
 func apiTokenFromRow(r db.ApiToken) *APIToken {
 	t := &APIToken{ID: r.ID, Name: r.Name, UserID: r.UserID, Grants: []authz.Grant{}, Hint: r.Hint,
 		CreatedAt: time.UnixMicro(r.CreatedAt).UTC(), NeverExpires: r.NeverExpires == 1, LastUsedIP: r.LastUsedIp.String,
-		RevokedBy: r.RevokedBy.String, ParentTokenID: r.ParentTokenID.String, Purpose: r.Purpose}
+		RevokedBy: r.RevokedBy.String, ParentTokenID: r.ParentTokenID.String, Purpose: r.Purpose, MCPClientID: r.McpClientID}
 	if !t.NeverExpires {
 		v := time.UnixMicro(r.ExpiresAt).UTC()
 		t.ExpiresAt = &v
@@ -229,7 +232,7 @@ func (svc *Service) ListAPITokens(ctx context.Context) ([]*APIToken, error) {
 	return svc.tokensWithGrants(ctx, rows)
 }
 
-// ListUserAPITokens returns one user's tokens, active first.
+// ListUserAPITokens returns one user's tokens, active first, without their MCP connections (ListMCPConnections).
 func (svc *Service) ListUserAPITokens(ctx context.Context, userID string) ([]*APIToken, error) {
 	rows, err := svc.s.R().ListAPITokensByUser(ctx, userID)
 	if err != nil {
@@ -265,10 +268,18 @@ func (svc *Service) RevokeAPIToken(ctx context.Context, actor audit.Actor, id st
 // RevokeAPITokenTx revokes a token and the tokens it issued inside the caller's transaction (a SpaceMan MCP server
 // revokes its internal token when it is re-issued or deleted, ADR-0063). Revoking a revoked token is a no-op.
 func (svc *Service) RevokeAPITokenTx(ctx context.Context, tx *store.Tx, actor audit.Actor, id string) error {
-	if _, err := tx.Q.GetAPIToken(ctx, id); errors.Is(err, sql.ErrNoRows) {
+	row, err := tx.Q.GetAPIToken(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
 		return apperr.New(apperr.CodeNotFound, "API token not found")
-	} else if err != nil {
+	}
+	if err != nil {
 		return err
+	}
+	if row.McpClientID != "" {
+		// The connection's refresh tokens stop with it (ADR-0135).
+		if _, err := tx.Q.RevokeMCPOAuthGrant(ctx, db.RevokeMCPOAuthGrantParams{RevokedAt: sql.NullInt64{Int64: tx.NowMicros(), Valid: true}, ID: id}); err != nil {
+			return err
+		}
 	}
 	children, err := tx.Q.ListActiveChildAPITokens(ctx, sql.NullString{String: id, Valid: true})
 	if err != nil {
@@ -286,6 +297,8 @@ func (svc *Service) RevokeAPITokenTx(ctx context.Context, tx *store.Tx, actor au
 		var details map[string]any
 		if tid != id {
 			details = map[string]any{"parent_token_id": id}
+		} else if row.McpClientID != "" {
+			details = map[string]any{"mcp_client_id": row.McpClientID}
 		}
 		if _, err := svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "api_token.revoked", Target: audit.Target{Type: "api_token", ID: tid},
 			Details: details}); err != nil {
@@ -308,7 +321,8 @@ func (svc *Service) RevokeAPITokenTx(ctx context.Context, tx *store.Tx, actor au
 
 // TokenPrincipal builds the principal of a bearer API token from its ID, for work the token's holder allowed earlier (an
 // upload URL, ADR-0134). It fails like AuthenticateAPIToken: the token must be a bearer token that is neither revoked nor
-// expired, and its user enabled. Authorization is then checked as for any request with the token.
+// expired, and its user enabled; the row of an MCP connection is none (ADR-0135). Authorization is then checked as for any
+// request with the token.
 func (svc *Service) TokenPrincipal(ctx context.Context, tokenID string) (*Principal, error) {
 	gen := svc.rev.gen.Load()
 	row, err := svc.s.R().GetAPIToken(ctx, tokenID)
@@ -323,6 +337,15 @@ func (svc *Service) TokenPrincipal(ctx context.Context, tokenID string) (*Princi
 
 // tokenPrincipal is the principal of a bearer token's row, or ErrUnauthorized when the token can't be used now.
 func (svc *Service) tokenPrincipal(ctx context.Context, row db.ApiToken, gen uint64) (*Principal, error) {
+	if row.McpClientID != "" {
+		return nil, ErrUnauthorized
+	}
+	return svc.rowPrincipal(ctx, row, gen)
+}
+
+// rowPrincipal is the principal of a usable token row that is not an internal token. Its callers decide which rows may
+// be used where.
+func (svc *Service) rowPrincipal(ctx context.Context, row db.ApiToken, gen uint64) (*Principal, error) {
 	now := svc.opts.Clock.Now()
 	if row.Purpose != "" || row.RevokedAt.Valid || !now.Before(time.UnixMicro(row.ExpiresAt)) {
 		return nil, ErrUnauthorized
@@ -367,11 +390,17 @@ func (svc *Service) AuthenticateAPIToken(ctx context.Context, token, ip string) 
 	if err != nil {
 		return nil, err
 	}
-	if now := p.AuthAt; !row.LastUsedAt.Valid || now.Sub(time.UnixMicro(row.LastUsedAt.Int64)) >= apiTokenTouchEvery {
-		_ = svc.s.W().TxNamed(ctx, "auth.touch_api_token", func(tx *store.Tx) error {
-			return tx.Q.TouchAPIToken(ctx, db.TouchAPITokenParams{Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true},
-				Ip: sql.NullString{String: ip, Valid: ip != ""}, ID: row.ID, Since: sql.NullInt64{Int64: tx.Now.Add(-apiTokenTouchEvery).UnixMicro(), Valid: true}})
-		})
-	}
+	svc.touchAPIToken(ctx, row, p.AuthAt, ip)
 	return p, nil
+}
+
+// touchAPIToken records that a token was used, at most once per apiTokenTouchEvery.
+func (svc *Service) touchAPIToken(ctx context.Context, row db.ApiToken, now time.Time, ip string) {
+	if row.LastUsedAt.Valid && now.Sub(time.UnixMicro(row.LastUsedAt.Int64)) < apiTokenTouchEvery {
+		return
+	}
+	_ = svc.s.W().TxNamed(ctx, "auth.touch_api_token", func(tx *store.Tx) error {
+		return tx.Q.TouchAPIToken(ctx, db.TouchAPITokenParams{Now: sql.NullInt64{Int64: tx.NowMicros(), Valid: true},
+			Ip: sql.NullString{String: ip, Valid: ip != ""}, ID: row.ID, Since: sql.NullInt64{Int64: tx.Now.Add(-apiTokenTouchEvery).UnixMicro(), Valid: true}})
+	})
 }

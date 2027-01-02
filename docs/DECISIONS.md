@@ -1678,7 +1678,8 @@
     Telegram Mini App: `create-telegram-session` (served only on the Mini App host, from its origin, with initData
     Telegram signs for the app). ADR-0083 (amendment TG-10-4) adds `get-my-telegram-link-prefs` and
     `set-my-telegram-link-prefs`: a Telegram link's own preferences, served only on the Mini App host to that link's
-    Mini App session. Of the raw routes, the live terminal stream has no command: it
+    Mini App session. ADR-0135 adds the five operations of an MCP client's consent page and connections. Of the raw
+    routes, the live terminal stream has no command: it
     replays terminal output with its escape sequences, which belongs in the web terminal viewer
     (`run recording download` saves the recording instead). The change feed is followed with `spaceman watch`
     (`--after`, `--count`; JSON Lines with `-o json`).
@@ -11868,3 +11869,77 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
   keeping the URL usable after a failed upload (two uploads could then race, and a holder could try for 10 minutes); keeping
   used rows to tell "used" from "unknown" (the caller needs a new URL either way); multipart (the name is fixed, and a raw
   body's length can be checked before it is read).
+
+### ADR-0135 — MCP clients connect with OAuth: an authorization server for the MCP endpoint (security-relevant change)
+
+- **Status:** Accepted, 2027-01-02 (operator request). The server side is implemented and tested with simulated evidence; the
+  consent page follows, and no real client has connected yet. Off by default. **Security-relevant change:** central issues
+  credentials to programs it doesn't know, serves new addresses without sign-in, fetches documents from the internet, and
+  takes its OAuth code from a library. Amends ADR-0063.
+- **Context:** the external MCP endpoint takes only an API token in a header. ChatGPT, the Claude apps and others connect to a
+  remote MCP server with OAuth 2.1 only, as the MCP authorization specification describes it.
+- **Decision:** with `mcp.oauth.enabled`, central is the authorization server of its own MCP endpoint. A client sends its user to
+  `/oauth/authorize`; the user signs in to SpaceMan, chooses spaces and access, and the client gets an access token for one hour
+  and a refresh token.
+  1. **The protocol comes from a library,** `github.com/aurimasniekis/go-x/auth/oauth` v0.7.2 (MIT, same author). AGENTS.md allows only
+     the standard library and `golang.org/x/crypto` for cryptography, and this keeps to it: the library uses the standard
+     library's SHA-256 and random numbers, and **every stored code, token and handle is a MAC of our own keyring**
+     (`PurposeToken`, with its own input prefix), passed in as the library's hasher. What the library adds is protocol: parameter
+     checks, PKCE, rotation, metadata, error answers. Own code for it would be as long and have had fewer readers. It pulls in
+     four small modules of the same repository (`auth/token`, `netpolicy`, `ratelimit`, `ulid`) and nothing else.
+     - *Our store* (`internal/mcpoauth`): five tables in central's database, checked by the library's conformance suite, also
+       inside an open transaction. A decision, its role grants and its audit entry are one transaction; so is a revocation.
+     - *Our audit log* gets its entries in the transaction of the change, and *our client address* (`http.trusted_proxies`)
+       is the one the library limits by.
+  2. **One connection is one `api_tokens` row** with the ID of its OAuth grant, marked by `mcp_client_id`, with ordinary role
+     grants. Everything that knows tokens knows connections: authorization (the token **and** its user must be allowed,
+     ADR-0063), approvals, rate limits, audit (`via api_token:<id>`), the administrator's list, revocation. The ID stays the same
+     over refreshes, so an approval given before one works after it, and the connection's own user can never give it.
+     **The row is no API token:** its secret is random and thrown away, and every path that turns an API token into a principal
+     refuses it. The only way in is an access token on the MCP endpoint.
+  3. **An access token works on `/api/v1/mcp` and nowhere else.** Only that path recognises its prefix (`spacemanmcp_at_`); every
+     other route, the change feed included, sees an unknown bearer. An upload URL (ADR-0134) doesn't look at bearers; a connection
+     can't open one, because it would be authority outside the endpoint, and isn't offered the tool.
+  4. **The user chooses, SpaceMan bounds.** Per connection: one or more spaces, each with `viewer` or `operator`, optionally
+     narrowed to some permissions as for an API token, and a life of 30, 90 (default) or 366 days that no refresh extends.
+     Never offered and refused by the server: `admin`, all spaces, more than the user has. The client's scopes are an upper
+     bound: with `spaceman:read` alone only `viewer` can be given; `spaceman:write` includes reading; a client that names neither
+     leaves the choice to its user. Approving needs what creating an API token needs: a browser session with a recent sign-in
+     and second factor. An API token can't approve.
+  5. **Which clients may ask** is a list in the configuration. `client_metadata_urls` holds client IDs that are the address of
+     a document (client ID metadata documents); the default is ChatGPT, Claude, Claude Code and Visual Studio Code, and a list
+     replaces it. `clients` holds clients entered by hand, with a name and redirect addresses, for everything else. Both are public
+     clients with PKCE (S256). **There is no open registration:** anybody could then put a consent page in front of a user.
+  6. **Fetching documents.** Only for a listed client, checked before anything is fetched; https, public addresses only (checked
+     after name resolution), no redirects, 32 KiB, 4 seconds, cached for at most 5 minutes; the document must name its own
+     address as `client_id`. Anyone who can open the consent page can cause a fetch, so it is limited per address.
+  7. **Rotation without grace.** A refresh token works once. A second use ends the connection, in the same transaction, and is
+     audited (`mcp_connection.reuse_detected`). We had thought of 60 seconds in which a client may repeat a refresh whose
+     answer it lost. The library has no such grace and it would weaken the detection, so there is none: such a client
+     must be connected again. Codes live 60 seconds; a second use ends the connection too.
+  8. **Answers.** A request to the endpoint without a token gets 401 with `resource_metadata` and `scope`, where the cross-site check
+     used to answer 403. That holds only for a request without a session cookie, `Origin` and `Sec-Fetch-*`; with any of them the
+     check answers as before, and nothing runs without a token either way. `/oauth/token` and `/oauth/revoke` are outside the API and
+     its cross-site check, because clients have neither session nor origin; they read no cookie, so another site gains
+     nothing by sending a browser there. An expired or unknown access token always gets 401 and never counts against the
+     limit on failed bearers: a client renews its token only after a 401, and many users of a hosted client share its
+     addresses. Guessing 256 random bits doesn't need that limit.
+  9. **When it ends.** The user or an administrator ends it, the client revokes it, its life is over, a token is reused, or its
+     last space is purged. A disabled user or a lost role stops it on the next call, as for an API token. **A restore ends
+     every connection:** the backup may hold one that was ended since, and doesn't know the client's newer refresh token.
+  10. **Off means off.** With the setting off (the default) no address is added: `/oauth/…` and `/.well-known/…` are a plain 404. The
+      latter used to answer with the web UI's page, which a client could take for a document. Turning it off stops all
+      connections at once and keeps them, for when it is on again.
+- **The consent page's operations** (`open-`, `approve-`, `deny-mcp-authorization`, `list-my-mcp-connections`, `end-my-mcp-connection`)
+  need the user's browser session. They are not MCP tools, not in Telegram and not CLI commands. The page sends the query
+  string it was opened with. The server checks it and returns either the request to show or the address to go to. A mistake
+  in the client or its redirect address is only shown, and the browser never goes there.
+- **One address.** Issuer, resource and endpoints are on `public_url`, which must be https (http on localhost only) and have
+  no path. Nothing in the tables or tokens rules out a separate address for MCP later.
+- **Migration 0105** adds the tables and `api_tokens.mcp_client_id`. It is forward-only and changes no row.
+- **Residual risk:** threat T-91. A client that got write access can use every write tool in the chosen spaces without asking,
+  as with an API token. The name a client gives itself is only as good as the host of its document. A hosted client keeps
+  its tokens at its provider. Two parallel refreshes of an honest client end its connection.
+- **Rejected:** dynamic client registration (point 5); a token format a resource server can check by itself (revocation would wait
+  for its end); copying the access into the OAuth grant (two places to authorize from); an API token made behind the scenes
+  and handed to the client (it would work on the whole API).

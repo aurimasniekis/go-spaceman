@@ -14,8 +14,9 @@ The endpoint is on for every user API token and has no setting to turn it off. I
 - An API token (`spaceman_at_…`) from the **API tokens** page. Its grants decide which tools the client gets, so give
   the client its own token with only the grants it needs: `viewer` on one space for a read-only assistant, `operator`
   to also create tasks, launch runs and send messages.
-- A client that can talk to a remote MCP server over **streamable HTTP** and send an `Authorization` header. SpaceMan
-  does not offer OAuth for this endpoint.
+- A client that can talk to a remote MCP server over **streamable HTTP** and send an `Authorization` header. Clients
+  that can only sign in with OAuth can't connect yet: the server side exists (`mcp.oauth`, off by default), but the page
+  on which you approve a client is still missing.
 
 Keep the token out of files you commit: most clients can read it from an environment variable.
 

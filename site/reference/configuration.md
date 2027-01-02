@@ -247,6 +247,16 @@ Holds the settings of webhook sources (ADR-0129). The sources themselves are not
 |---|---|---|---|
 | `webhooks.public_base_url` | (empty) | `SPACEMAN_WEBHOOKS_PUBLIC_BASE_URL` | The public base URL GitLab posts webhooks to (e.g. https://hooks.example.com), for a deployment whose public_url is not reachable from there. https only, a lower-case host, no credentials, query or fragment. Empty: public_url. Only webhook sources use it. A path prefix is for the reverse proxy: it must strip the prefix before forwarding, because central serves only /webhooks/gitlab/&lt;id&gt;. The host must differ from telegram.miniapp_host, which answers 404 to webhooks. Webhook sources are created through the API and the CLI. |
 
+### `mcp`
+
+Holds the settings of the MCP endpoint (/api/v1/mcp).
+
+| Key | Default | Environment | Description |
+|---|---|---|---|
+| `mcp.oauth.enabled` | `false` | `SPACEMAN_MCP_OAUTH_ENABLED` | Lets MCP clients such as ChatGPT and Claude connect to the MCP endpoint with OAuth: their user signs in to SpaceMan and chooses what the client may do. Off by default; API tokens work on the endpoint either way. It needs a public_url without a path that the client can reach, over https (http only on localhost). Turning it off stops every connection until it is on again. |
+| `mcp.oauth.client_metadata_urls` | `[https://chatgpt.com/oauth/client.json https://claude.ai/oauth/mcp-oauth-client-metadata https://claude.ai/oauth/claude-code-client-metadata https://vscode.dev/oauth/client-metadata.json]` | `SPACEMAN_MCP_OAUTH_CLIENT_METADATA_URLS` | Lists the clients that may ask for access by their client ID, which is the https URL of a document central fetches from the client's publisher. Nobody else can: there is no open registration. The default is ChatGPT, Claude, Claude Code and Visual Studio Code. A list here replaces the default. |
+| `mcp.oauth.clients` | `[]` | `SPACEMAN_MCP_OAUTH_CLIENTS` | Lists clients entered by hand, for those without such a document or whose document central can't fetch. Each has an id (not a URL; enter it in the client as its client ID, without a secret), a name and redirect_uris (https, or http on localhost). Only in the file, not as an environment override. |
+
 ## Node agent (`spaceman-agent`)
 
 | Key | Default | Environment | Description |

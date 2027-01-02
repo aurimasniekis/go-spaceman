@@ -149,8 +149,8 @@ WHERE hash = sqlc.arg(hash) AND kind = 'invite' AND used_at IS NULL AND expires_
 SELECT * FROM one_time_tokens WHERE hash = ? AND kind = 'invite';
 
 -- name: InsertAPIToken :exec
-INSERT INTO api_tokens (id, name, user_id, mac, hint, created_at, expires_at, never_expires, parent_token_id, purpose)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT INTO api_tokens (id, name, user_id, mac, hint, created_at, expires_at, never_expires, parent_token_id, purpose, mcp_client_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetAPITokenByMAC :one
 SELECT * FROM api_tokens WHERE mac = ?;
@@ -171,8 +171,16 @@ SELECT id FROM api_tokens WHERE parent_token_id = sqlc.arg(parent) AND revoked_a
 UPDATE api_tokens SET last_used_at = sqlc.arg(now), last_used_ip = sqlc.arg(ip)
 WHERE id = sqlc.arg(id) AND (last_used_at IS NULL OR last_used_at < sqlc.arg(since));
 
+-- name: ListMCPConnectionsByUser :many
+SELECT * FROM api_tokens WHERE user_id = sqlc.arg(user_id) AND mcp_client_id <> '' AND revoked_at IS NULL AND expires_at > sqlc.arg(now)
+ORDER BY created_at DESC, id DESC;
+
+-- name: ListMCPConnectionsInDomain :many
+SELECT t.id FROM api_tokens t WHERE t.mcp_client_id <> '' AND t.revoked_at IS NULL
+  AND EXISTS (SELECT 1 FROM role_grants g WHERE g.subject = 'token:' || t.id AND g.domain = sqlc.arg(domain)) ORDER BY t.id;
+
 -- name: ListAPITokensByUser :many
-SELECT * FROM api_tokens WHERE user_id = ? ORDER BY revoked_at IS NOT NULL, created_at DESC;
+SELECT * FROM api_tokens WHERE user_id = ? AND mcp_client_id = '' ORDER BY revoked_at IS NOT NULL, created_at DESC;
 
 -- name: CountEnabledGlobalAdmins :one
 SELECT count(DISTINCT u.id) FROM users u JOIN role_grants g ON g.subject = 'user:' || u.id

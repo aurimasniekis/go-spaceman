@@ -55,6 +55,8 @@ type RestoreState struct {
 	RelocationsEnded int64 `json:"relocations_ended"`
 	// WebhookSourcesDisabled take and deliver nothing until an installation administrator enables each again.
 	WebhookSourcesDisabled int64 `json:"webhook_sources_disabled"`
+	// MCPConnectionsEnded are MCP clients that were connected with OAuth; their users connect them again.
+	MCPConnectionsEnded int64 `json:"mcp_connections_ended"`
 	// ApprovalsRevoked were approved with uses left; their uses after the backup are unknown.
 	ApprovalsRevoked int64 `json:"approvals_revoked"`
 	// PendingApprovals stay pending with their human actions; approver and expiry are checked again before any use.
@@ -148,6 +150,14 @@ func ApplyPendingRestore(ctx context.Context, st *store.Store, aw *audit.Writer,
 			{&ignored, `DELETE FROM node_slot_requests`, nil},
 			// An upload URL used up after the backup is open again in it (ADR-0134).
 			{&ignored, `DELETE FROM attachment_uploads`, nil},
+			// A connection ended after the backup is open again in it, and a client's newer refresh token is unknown to it
+			// (ADR-0135). So every OAuth connection ends, with its codes and tokens.
+			{&ignored, `DELETE FROM role_grants WHERE subject IN (SELECT 'token:' || id FROM api_tokens WHERE mcp_client_id <> '')`, nil},
+			{&rs.MCPConnectionsEnded, `UPDATE api_tokens SET revoked_at = ?, revoked_by = 'restore' WHERE mcp_client_id <> '' AND revoked_at IS NULL`, []any{now}},
+			{&ignored, `DELETE FROM mcp_oauth_requests`, nil},
+			{&ignored, `DELETE FROM mcp_oauth_codes`, nil},
+			{&ignored, `DELETE FROM mcp_oauth_tokens`, nil},
+			{&ignored, `DELETE FROM mcp_oauth_grants`, nil},
 			{&ignored, `UPDATE backups SET state = CASE WHEN id = ? THEN 'succeeded' ELSE 'interrupted' END, finished_at = coalesce(finished_at, ?),
 				error = CASE WHEN id = ? THEN error ELSE 'interrupted by a restore' END WHERE state = 'running'`, []any{p.BackupID, now, p.BackupID}},
 		} {
@@ -192,7 +202,7 @@ func ApplyPendingRestore(ctx context.Context, st *store.Store, aw *audit.Writer,
 				"runs_unknown": rs.RunsUnknown, "commands_cancelled": rs.CommandsCancelled, "run_credentials_revoked": rs.RunCredentialsRevoked,
 				"subscriptions_reset":      rs.SubscriptionsReset,
 				"relocations_ended":        rs.RelocationsEnded,
-				"webhook_sources_disabled": rs.WebhookSourcesDisabled, "approvals_revoked": rs.ApprovalsRevoked, "pending_approvals": rs.PendingApprovals,
+				"webhook_sources_disabled": rs.WebhookSourcesDisabled, "mcp_connections_ended": rs.MCPConnectionsEnded, "approvals_revoked": rs.ApprovalsRevoked, "pending_approvals": rs.PendingApprovals,
 				"open_human_actions": rs.OpenHumanActions, "outbox_pending": rs.OutboxPending}})
 		return err
 	})

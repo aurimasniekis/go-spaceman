@@ -17,6 +17,7 @@ attribution needs specific mention.
 | nats-server v2.15.1, nats.go, nats jwt, nkeys | In-process NATS server for tests (`internal/events/pulsetest`), NATS client | Apache-2.0 | The server is linked only into test binaries and the `devpulse` development tool, never into `spaceman` or `spaceman-agent`. |
 | MCP Go SDK v1.8.0 (`github.com/modelcontextprotocol/go-sdk`) | The agent's stdio MCP server (`spaceman-agent mcp-bridge`) | Apache-2.0 and MIT (licence transition stated in its LICENSE) | Go module dependency. |
 | jsonschema-go v0.4.3 (`github.com/google/jsonschema-go`) | JSON Schemas of agent tool inputs | MIT | Go module dependency. |
+| go-x OAuth v0.7.2 (`github.com/aurimasniekis/go-x/auth/oauth`, with `netpolicy`, `auth/token`, `ratelimit` and `ulid`) | OAuth 2.1 authorization server of the MCP endpoint (`internal/mcpoauth`, ADR-0135) | MIT | Same author. Go module dependency; its store, hashing key and audit log are SpaceMan's. |
 | @axe-core/playwright 4.14.0 | Accessibility audits of the UI and the site (tests only) | MPL-2.0 | npm dev dependency; not shipped. |
 | VitePress 1.6.4 `VPNavBarSearchButton.vue` | `site/.vitepress/theme/components/VPNavBarSearchButton.vue` (shortcut hints hidden from assistive technology) | MIT | Adapted copy; styles unchanged. |
 | go-hallpass HallPass skill (`integrations/skills/hallpass` at `79a3c09`) | `internal/skills/seed/hallpass`, the built-in `hallpass` skill | Apache-2.0 | Same author. Copied unchanged; refreshed only by hand. |

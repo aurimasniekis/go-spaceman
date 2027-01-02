@@ -595,8 +595,18 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
 - **External endpoint (`/api/v1/mcp`): on for every user API token.** There is no setting to turn it off, globally
   or per token; a token can do there what it can do on the API. To keep it unreachable, don't forward `/api/v1/mcp`
   from the reverse proxy (accepted risk, T-38).
-- **External endpoint (`/api/v1/mcp`): bearer tokens only.** A client must send `Authorization: Bearer
-  spaceman_at_…`; there is no OAuth flow, so clients that only support OAuth for remote servers can't connect.
+- **External endpoint: OAuth is half done (ADR-0135).** The server side is there, off by default, but the web UI has no consent
+  page yet, so no client can finish connecting. Until then a client must send `Authorization: Bearer spaceman_at_…`. Tested
+  with a test client only; no real client has connected.
+- **OAuth connections: what they don't do.** No open registration: a client that is not on the list and can't be given a client
+  ID by hand can't connect. No admin access, no "all spaces" and no file upload (`create_attachment_upload`). A client that
+  refreshes twice with the same refresh token, for example after losing an answer, loses its connection and must be
+  connected again. A restore from a backup ends all connections.
+- **OAuth connections: client documents are fetched with Go's default `User-Agent`.** If a publisher starts to refuse it, enter the
+  client by hand (`mcp.oauth.clients`) with an ID of its own.
+- **External endpoint: no heartbeat.** An answer is one JSON document after the tool has run, and nothing is sent before. No
+  tool waits for an event, so answers normally take seconds, but a proxy that cuts silent connections would cut a call
+  that takes longer than its limit.
 - **External endpoint: no dangerous tools without a second person.** A dangerous call needs an approval from someone
   other than the token's user (that user may only deny or withdraw it), so an installation with one administrator
   can't run them through the endpoint with a user's approval: approve with the root token, or use the API, CLI or

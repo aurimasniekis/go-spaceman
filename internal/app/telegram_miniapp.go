@@ -115,7 +115,7 @@ func (c *Central) miniAppOrigin() string {
 func (c *Central) miniAppHandler(d *api.Deps) http.Handler {
 	mux := c.miniAppMux(d)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if webhooks.IsPath(r.URL.Path) || !c.miniAppServing(r.Host) {
+		if webhooks.IsPath(r.URL.Path) || c.MCPOAuth.Handles(r.URL.Path) || !c.miniAppServing(r.Host) {
 			miniAppNotFound(w, r)
 			return
 		}

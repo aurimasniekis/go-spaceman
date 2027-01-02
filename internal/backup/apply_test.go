@@ -54,6 +54,19 @@ func TestApplyPendingRestore(t *testing.T) {
 				return err
 			}
 		}
+		// An MCP client was connected with OAuth, next to an API token (ADR-0135).
+		for _, q := range []string{`INSERT INTO users (id, email, display_name, enabled, provisioned_via, created_at, created_by, updated_at) VALUES ('usr_mcp', 'mcp@example.com', 'M', 1, 'admin', 0, 't', 0)`,
+			`INSERT INTO api_tokens (id, user_id, name, mac, hint, created_at, expires_at, mcp_client_id) VALUES ('atk_mcp', 'usr_mcp', 'app', x'0a', '', 0, 9, 'app'), ('atk_api', 'usr_mcp', 'api', x'0b', '', 0, 9, '')`,
+			`INSERT INTO mcp_oauth_grants (id, client_id, client_name, user_id, resource, scopes, no_refresh, created_at) VALUES ('atk_mcp', 'app', 'App', 'usr_mcp', 'r', 's', 0, 0)`,
+			`INSERT INTO mcp_oauth_codes (digest, grant_id, client_id, redirect_uri, code_challenge, created_at, expires_at) VALUES (x'01', 'atk_mcp', 'app', 'u', 'c', 0, 9)`,
+			`INSERT INTO mcp_oauth_tokens (digest, id, kind, grant_id, created_at, expires_at) VALUES (x'02', 't1', 'refresh', 'atk_mcp', 0, 9)`,
+			`INSERT INTO mcp_oauth_requests (digest, client_id, client_name, client_uri, client_source, no_refresh, redirect_uri, state, code_challenge, scopes, resource, created_at, expires_at)
+				VALUES (x'03', 'app', 'App', '', 'static', 0, 'u', '', 'c', 's', 'r', 0, 9)`,
+			`INSERT INTO role_grants (subject, role, domain, source, created_at, created_by) SELECT 'token:' || id, 'viewer', '*', 'token', 0, 't' FROM api_tokens WHERE user_id = 'usr_mcp'`} {
+			if _, err := tx.SQL.ExecContext(f.ctx, q); err != nil {
+				return err
+			}
+		}
 		// It was moving to another node (ADR-0037).
 		for _, q := range []string{`INSERT INTO nodes (id, name, state, created_at, created_by, updated_at) VALUES ('nod_dest', 'dest', 'active', 0, 't', 0)`,
 			`UPDATE spaces SET desired_node_id = 'nod_dest'`,
@@ -76,7 +89,7 @@ func TestApplyPendingRestore(t *testing.T) {
 	must(t, err)
 	if rs == nil || rs.BackupID != m.ID || len(rs.PausedSpaces) != 1 || rs.PausedSpaces[0] != f.spaceID || rs.LeasesRenewed != 1 || rs.RunsUnknown != 1 ||
 		rs.CommandsCancelled != 1 || rs.RunCredentialsRevoked != 1 || rs.ApprovalsRevoked != 1 || rs.PendingApprovals != 1 ||
-		rs.RelocationsEnded != 1 {
+		rs.RelocationsEnded != 1 || rs.MCPConnectionsEnded != 1 {
 		t.Fatalf("restore state: %+v", rs)
 	}
 	if _, err := uploads.FindUploadURL(f.ctx, up.ID, secret); !errors.Is(err, attachments.ErrUploadURL) {
@@ -86,6 +99,14 @@ func TestApplyPendingRestore(t *testing.T) {
 	must(t, st.ReadDB().QueryRowContext(f.ctx, `SELECT count(*) FROM attachment_uploads`).Scan(&open))
 	if open != 0 {
 		t.Errorf("%d upload URLs left after the restore", open)
+	}
+	var oauthRows, connGrants, tokGrants int
+	var revokedIDs string
+	must(t, st.ReadDB().QueryRowContext(f.ctx, `SELECT (SELECT count(*) FROM mcp_oauth_grants) + (SELECT count(*) FROM mcp_oauth_codes) + (SELECT count(*) FROM mcp_oauth_tokens)
+		+ (SELECT count(*) FROM mcp_oauth_requests), (SELECT count(*) FROM role_grants WHERE subject = 'token:atk_mcp'), (SELECT count(*) FROM role_grants WHERE subject = 'token:atk_api'),
+		(SELECT group_concat(id) FROM api_tokens WHERE revoked_at IS NOT NULL)`).Scan(&oauthRows, &connGrants, &tokGrants, &revokedIDs))
+	if oauthRows != 0 || connGrants != 0 || tokGrants != 1 || revokedIDs != "atk_mcp" {
+		t.Errorf("after the restore: %d OAuth rows, %d grants of the connection, %d of the API token, revoked %s", oauthRows, connGrants, tokGrants, revokedIDs)
 	}
 	var state, mode string
 	must(t, st.ReadDB().QueryRowContext(f.ctx, `SELECT state, pause_mode FROM spaces WHERE id = ?`, f.spaceID).Scan(&state, &mode))

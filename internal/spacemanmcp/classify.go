@@ -60,6 +60,7 @@ const (
 	rTokens          = "token management: an agent never mints, lists or revokes credentials"
 	rSignIn          = "sign-in providers and settings are managed by people only"
 	rTelegramMiniApp = "a Telegram Mini App operation (a signed download link, the session's identity): served only from a Mini App session on the Mini App host"
+	rMCPConnection   = "which MCP clients act for a person is that person's decision (ADR-0135)"
 	rTelegram        = "Telegram link policy and what spaces send to Telegram are managed by people only"
 	rMCP             = "HTTP MCP server and grant writes: outbound calls (SSRF) and tool reach of other runs; AM-5 also refuses spaceman-kind targets"
 	rDelete          = "deletes configuration or data"
@@ -498,6 +499,11 @@ var Table = map[string]Entry{
 	"update-inquiry-settings":        {Excluded, rInquiry},
 	"get-inquiry-account":            {Excluded, rInquiry},
 	"confirm-inquiry-account":        {Excluded, rInquiry},
+	"open-mcp-authorization":         {Excluded, rMCPConnection},
+	"approve-mcp-authorization":      {Excluded, rMCPConnection},
+	"deny-mcp-authorization":         {Excluded, rMCPConnection},
+	"list-my-mcp-connections":        {Excluded, rMCPConnection},
+	"end-my-mcp-connection":          {Excluded, rMCPConnection},
 	"unblock-inquiry-account":        {Excluded, rInquiry},
 	"list-webhook-sources":           {Excluded, rWebhook},
 	"get-webhook-source":             {Excluded, rWebhook},

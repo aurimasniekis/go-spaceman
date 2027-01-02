@@ -19,6 +19,8 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/aurimasniekis/go-x/netpolicy"
+
 	"github.com/aurimasniekis/go-spaceman/internal/accounts"
 	"github.com/aurimasniekis/go-spaceman/internal/agenttools"
 	"github.com/aurimasniekis/go-spaceman/internal/api"
@@ -53,6 +55,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/kb"
 	"github.com/aurimasniekis/go-spaceman/internal/keyring"
 	"github.com/aurimasniekis/go-spaceman/internal/limits"
+	"github.com/aurimasniekis/go-spaceman/internal/mcpoauth"
 	"github.com/aurimasniekis/go-spaceman/internal/memory"
 	"github.com/aurimasniekis/go-spaceman/internal/messages"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
@@ -99,11 +102,13 @@ type Central struct {
 	Audit     *audit.Writer
 	Authz     *authz.Engine
 	Auth      *auth.Service
-	Bus       *eventbus.Bus
-	Changes   *changefeed.Recorder
-	Metrics   *metrics.Metrics
-	Health    *health.Checker
-	Fleet     *fleet.Service
+	// MCPOAuth connects MCP clients with OAuth (ADR-0135); nil while mcp.oauth is off.
+	MCPOAuth *mcpoauth.Service
+	Bus      *eventbus.Bus
+	Changes  *changefeed.Recorder
+	Metrics  *metrics.Metrics
+	Health   *health.Checker
+	Fleet    *fleet.Service
 	// Artifacts is the artifact store (SM-STORE-002, ADR-0048): attachment content, finished recordings and transcripts.
 	Artifacts artifacts.Store
 	// Attachments stores uploaded files (SM-ATT-*).
@@ -237,6 +242,9 @@ type Options struct {
 	// catalog and returns the catalog to use, so a test binary can build it once instead of once per central (the build
 	// marshals the whole API document, which takes seconds under the race detector). nil builds one per central.
 	MCPCatalog func(build func() (*spacemanmcp.Catalog, error)) (*spacemanmcp.Catalog, error)
+	// MCPOAuthFetch replaces the network policy for OAuth client metadata documents (tests reach a local server; the zero
+	// value allows public https addresses only).
+	MCPOAuthFetch netpolicy.Policy
 	// StaleRunGrace overrides the stale-run sweeper's grace period (tests; 0 keeps the default, ADR-0074).
 	StaleRunGrace time.Duration
 	// RecordingCreate creates the segment files of central's recording copies (tests inject a failing disk; nil uses
@@ -283,12 +291,24 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 		log.Warn("restored from a backup: every space is paused and execution authority was renewed; resume spaces explicitly",
 			slog.String("backup.id", rs.BackupID), slog.Int("spaces_paused", len(rs.PausedSpaces)), slog.Int64("runs_unknown", rs.RunsUnknown),
 			slog.Int64("subscriptions_reset", rs.SubscriptionsReset), slog.Int64("webhook_sources_disabled", rs.WebhookSourcesDisabled),
-			slog.Int64("approvals_revoked", rs.ApprovalsRevoked), slog.Int64("relocations_ended", rs.RelocationsEnded))
+			slog.Int64("approvals_revoked", rs.ApprovalsRevoked), slog.Int64("relocations_ended", rs.RelocationsEnded),
+			slog.Int64("mcp_connections_ended", rs.MCPConnectionsEnded))
 	}
 	c.Auth = auth.New(st, c.Keyring, c.Audit, c.Bus, c.Authz, auth.Options{
 		PasswordMinBytes: cfg.Auth.PasswordMinLength, SessionIdle: cfg.Auth.SessionIdle.D(), SessionAbsolute: cfg.Auth.SessionAbsolute.D(),
 		ReauthWindow: cfg.Auth.ReauthWindow.D(), RequireTOTP: cfg.Auth.RequireTOTP, Clock: o.Clock, Metrics: m,
 	})
+	if oc := cfg.MCP.OAuth; oc.Enabled {
+		mo := mcpoauth.Options{PublicURL: cfg.PublicURL, ResourcePath: api.MCPPath, MetadataURLs: oc.ClientMetadataURLs, TrustedProxies: c.trustedProxies(),
+			Clock: o.Clock, Log: obs.Component(log, "mcp_oauth"), Fetch: o.MCPOAuthFetch}
+		for _, cl := range oc.Clients {
+			mo.Clients = append(mo.Clients, mcpoauth.Client{ID: cl.ID, Name: cl.Name, RedirectURIs: cl.RedirectURIs})
+		}
+		if c.MCPOAuth, err = mcpoauth.New(st, c.Keyring, c.Auth, c.Audit, mo); err != nil {
+			_ = st.Close()
+			return nil, fmt.Errorf("mcp.oauth: %w", err)
+		}
+	}
 	c.OIDC = oidc.New(st, c.Keyring, c.Audit, c.Auth, oidc.Options{PublicURL: cfg.PublicURL, DevMode: !cfg.IsProduction(), Clock: o.Clock,
 		Logger: log, Metrics: m})
 	c.Catalog = catalog.New(st, c.Audit, c.Changes, catalog.Options{MaxPermissionMode: cfg.Harness.MaxPermissionMode})
@@ -904,13 +924,13 @@ func (c *Central) APIDeps() *api.Deps {
 		CatchUps: make(chan struct{}, max(1, c.Cfg.HTTP.CatchUpConcurrency)), CatchUpWait: c.Cfg.HTTP.CatchUpWait.D(),
 		Extra: []func(huma.API, *api.Deps){api.RegisterFleet(c.Fleet), api.RegisterRelocations(c.Fleet), api.RegisterRecordings(c.Fleet), api.RegisterAttachments(c.Attachments),
 			api.RegisterInbox(c.Inbox), api.RegisterEvents(c.Events), api.RegisterWebhooks(c.Events, c.Webhooks),
-			api.RegisterQueue(c.Queue, c.Inbox), api.RegisterRequesterFiles(c.RequesterFiles), api.RegisterWatchdog(c.Watchdog), api.RegisterHuman(c.Human), api.RegisterAccounts(c.Accounts), api.RegisterMessages(c.Messages), api.RegisterCatalog(c.Catalog, c.Store), api.RegisterGateway(c.Gateway), api.RegisterApprovals(c.Approvals), api.RegisterMemory(c.Memory), api.RegisterKB(c.KB), api.RegisterDreams(c.Dreams), api.RegisterUsage(c.Usage), api.RegisterDiskUsage(c.DiskUsage, c.Fleet), api.RegisterOIDC(c.OIDC), api.RegisterOutbox(c.Outbox), api.RegisterBackups(c.Backups), api.RegisterLimits(c.Limits, c.Schedules), api.RegisterEventWaits(c.EventWaits), api.RegisterXSpace(c.XSpace), api.RegisterRepositories(c.Repos), api.RegisterGitKeys(c.GitKeys), api.RegisterHarborPilot(c.HarborPilot, c.HarborPilotBudgets), api.RegisterRetention(c.Retention, c.Exports), api.RegisterAttention(c.attentionSources()), api.RegisterSystemStatus(c.systemSources()), api.RegisterTelegramBot(c.TelegramBot), api.RegisterTelegramSettings(c.TelegramSettings), api.RegisterTelegramLink(c.TelegramLink), api.RegisterTelegramLinkPrefs(c.TelegramLink), api.RegisterTelegramMiniApp(c.TelegramMiniApp), api.RegisterTelegramDownloads(c.TelegramDownloads, c.Attachments, c.miniAppOrigin), api.RegisterInquiries(c.Inquiries)},
+			api.RegisterQueue(c.Queue, c.Inbox), api.RegisterRequesterFiles(c.RequesterFiles), api.RegisterWatchdog(c.Watchdog), api.RegisterHuman(c.Human), api.RegisterAccounts(c.Accounts), api.RegisterMessages(c.Messages), api.RegisterCatalog(c.Catalog, c.Store), api.RegisterGateway(c.Gateway), api.RegisterApprovals(c.Approvals), api.RegisterMemory(c.Memory), api.RegisterKB(c.KB), api.RegisterDreams(c.Dreams), api.RegisterUsage(c.Usage), api.RegisterDiskUsage(c.DiskUsage, c.Fleet), api.RegisterOIDC(c.OIDC), api.RegisterOutbox(c.Outbox), api.RegisterBackups(c.Backups), api.RegisterLimits(c.Limits, c.Schedules), api.RegisterEventWaits(c.EventWaits), api.RegisterXSpace(c.XSpace), api.RegisterRepositories(c.Repos), api.RegisterGitKeys(c.GitKeys), api.RegisterHarborPilot(c.HarborPilot, c.HarborPilotBudgets), api.RegisterRetention(c.Retention, c.Exports), api.RegisterAttention(c.attentionSources()), api.RegisterSystemStatus(c.systemSources()), api.RegisterTelegramBot(c.TelegramBot), api.RegisterTelegramSettings(c.TelegramSettings), api.RegisterTelegramLink(c.TelegramLink), api.RegisterTelegramLinkPrefs(c.TelegramLink), api.RegisterTelegramMiniApp(c.TelegramMiniApp), api.RegisterTelegramDownloads(c.TelegramDownloads, c.Attachments, c.miniAppOrigin), api.RegisterInquiries(c.Inquiries), api.RegisterMCPOAuth(c.MCPOAuth)},
 		Raw: rawRoutes(c.Fleet, c.Attachments, c.Usage, c.Exports), UploadURLs: c.Attachments,
 		Telegram: &api.TelegramPolicy{Ops: telegram.Ops, Watch: telegram.Watch, Sessions: c.TelegramMiniApp, MiniAppOrigin: c.miniAppOrigin,
 			EnforcedApproval: c.enforcedApproval, ApprovalsInChat: c.approvalsInChat, SpaceFeature: c.telegramSpaceFeature, Confirmations: c.TelegramConfirmations}}
 	d.Ready = func() bool { r, ok := c.Health.Last(); return ok && r.Status == health.StatusReady }
 	if c.mcpEndpoint != nil {
-		d.MCP = c.mcpEndpoint
+		d.MCP, d.MCPOAuth = c.mcpEndpoint, c.MCPOAuth
 	}
 	return d
 }
@@ -1032,6 +1052,12 @@ func (c *Central) mainHandler(d *api.Deps) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if webhooks.IsPath(r.URL.Path) {
 			c.Webhooks.ServeHTTP(w, r)
+			return
+		}
+		// OAuth's metadata, token and revocation endpoints (ADR-0135): outside the API, whose cross-site check would refuse
+		// clients without a bearer. Off, they are a plain 404 and not the web UI's page.
+		if c.MCPOAuth.Handles(r.URL.Path) {
+			c.MCPOAuth.ServeHTTP(w, r)
 			return
 		}
 		mux.ServeHTTP(w, r)
@@ -1191,6 +1217,9 @@ func (c *Central) housekeeping(ctx context.Context) {
 		if _, err := c.OIDC.PurgeStates(ctx); err != nil && ctx.Err() == nil {
 			c.Log.Warn("purge expired sign-in states", obs.Err(err))
 		}
+		if err := mcpoauth.Purge(ctx, c.Store); err != nil && ctx.Err() == nil {
+			c.Log.Warn("purge MCP OAuth records", obs.Err(err))
+		}
 		if _, err := c.Events.PurgeDeliveries(ctx); err != nil && ctx.Err() == nil {
 			c.Log.Warn("purge event deliveries", obs.Err(err))
 		}
@@ -1221,7 +1250,7 @@ func (c *Central) housekeeping(ctx context.Context) {
 func SpecDeps() *api.Deps {
 	return &api.Deps{ExtraRules: rules(), Extra: []func(huma.API, *api.Deps){api.RegisterFleet(nil), api.RegisterRelocations(nil), api.RegisterRecordings(nil),
 		api.RegisterAttachments(nil), api.RegisterInbox(nil), api.RegisterEvents(nil), api.RegisterWebhooks(nil, nil), api.RegisterQueue(nil, nil), api.RegisterRequesterFiles(nil), api.RegisterWatchdog(nil),
-		api.RegisterHuman(nil), api.RegisterAccounts(nil), api.RegisterMessages(nil), api.RegisterCatalog(nil, nil), api.RegisterGateway(nil), api.RegisterApprovals(nil), api.RegisterMemory(nil), api.RegisterKB(nil), api.RegisterDreams(nil), api.RegisterUsage(nil), api.RegisterDiskUsage(nil, nil), api.RegisterOIDC(nil), api.RegisterOutbox(nil), api.RegisterBackups(nil), api.RegisterLimits(nil, nil), api.RegisterEventWaits(nil), api.RegisterXSpace(nil), api.RegisterRepositories(nil), api.RegisterGitKeys(nil), api.RegisterHarborPilot(nil, nil), api.RegisterRetention(nil, nil), api.RegisterAttention(nil), api.RegisterSystemStatus(nil), api.RegisterTelegramBot(nil), api.RegisterTelegramSettings(nil), api.RegisterTelegramLink(nil), api.RegisterTelegramLinkPrefs(nil), api.RegisterTelegramMiniApp(nil), api.RegisterTelegramDownloads(nil, nil, nil), api.RegisterInquiries(nil)},
+		api.RegisterHuman(nil), api.RegisterAccounts(nil), api.RegisterMessages(nil), api.RegisterCatalog(nil, nil), api.RegisterGateway(nil), api.RegisterApprovals(nil), api.RegisterMemory(nil), api.RegisterKB(nil), api.RegisterDreams(nil), api.RegisterUsage(nil), api.RegisterDiskUsage(nil, nil), api.RegisterOIDC(nil), api.RegisterOutbox(nil), api.RegisterBackups(nil), api.RegisterLimits(nil, nil), api.RegisterEventWaits(nil), api.RegisterXSpace(nil), api.RegisterRepositories(nil), api.RegisterGitKeys(nil), api.RegisterHarborPilot(nil, nil), api.RegisterRetention(nil, nil), api.RegisterAttention(nil), api.RegisterSystemStatus(nil), api.RegisterTelegramBot(nil), api.RegisterTelegramSettings(nil), api.RegisterTelegramLink(nil), api.RegisterTelegramLinkPrefs(nil), api.RegisterTelegramMiniApp(nil), api.RegisterTelegramDownloads(nil, nil, nil), api.RegisterInquiries(nil), api.RegisterMCPOAuth(nil)},
 		Raw: rawRoutes(nil, nil, nil, nil)}
 }
 
@@ -1234,7 +1263,7 @@ func rawRoutes(f *fleet.Service, att *attachments.Service, us *usage.Service, ex
 // rules merges the authorization rules of every feature's operations.
 func rules() map[string]api.Rule {
 	out := map[string]api.Rule{}
-	for _, m := range []map[string]api.Rule{api.FleetRules, api.RelocationRules, api.RecordingRules, api.AttachmentRules, api.InboxRules, api.EventRules, api.WebhookRules, api.QueueRules, api.RequesterFileRules, api.WatchdogRules, api.HumanRules, api.HumanTypePermissionRules, api.AccountRules, api.MessageRules, api.CatalogRules, api.GatewayRules, api.ApprovalRules, api.MemoryRules, api.KBRules, api.DreamRules, api.UsageRules, api.DiskUsageRules, api.OIDCRules, api.OutboxRules, api.BackupRules, api.LimitRules, api.EventWaitRules, api.XSpaceRules, api.RepositoryRules, api.GitKeyRules, api.HarborPilotRules, api.RetentionRules, api.AttentionRules, api.SystemStatusRules, api.TelegramBotRules, api.TelegramSettingsRules, api.TelegramLinkRules, api.TelegramLinkPrefsRules, api.TelegramMiniAppRules, api.TelegramDownloadRules, api.InquiryRules} {
+	for _, m := range []map[string]api.Rule{api.FleetRules, api.RelocationRules, api.RecordingRules, api.AttachmentRules, api.InboxRules, api.EventRules, api.WebhookRules, api.QueueRules, api.RequesterFileRules, api.WatchdogRules, api.HumanRules, api.HumanTypePermissionRules, api.AccountRules, api.MessageRules, api.CatalogRules, api.GatewayRules, api.ApprovalRules, api.MemoryRules, api.KBRules, api.DreamRules, api.UsageRules, api.DiskUsageRules, api.OIDCRules, api.OutboxRules, api.BackupRules, api.LimitRules, api.EventWaitRules, api.XSpaceRules, api.RepositoryRules, api.GitKeyRules, api.HarborPilotRules, api.RetentionRules, api.AttentionRules, api.SystemStatusRules, api.TelegramBotRules, api.TelegramSettingsRules, api.TelegramLinkRules, api.TelegramLinkPrefsRules, api.TelegramMiniAppRules, api.TelegramDownloadRules, api.InquiryRules, api.MCPOAuthRules} {
 		for k, v := range m {
 			out[k] = v
 		}
@@ -1288,7 +1317,7 @@ func (c *Central) approverStillAuthorized(ctx context.Context, by audit.Actor, s
 		}
 		if tok, ok := strings.CutPrefix(by.Via, "api_token:"); ok {
 			t, err := c.Store.R().GetAPIToken(ctx, tok)
-			if err != nil || t.RevokedAt.Valid || t.Purpose != "" {
+			if err != nil || t.RevokedAt.Valid || t.Purpose != "" || t.McpClientID != "" {
 				return false
 			}
 			subjects = append([]string{auth.TokenSubject(tok)}, subjects...)

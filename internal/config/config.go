@@ -77,6 +77,36 @@ type Config struct {
 	Shutdown  ShutdownConfig  `yaml:"shutdown"`
 	Telegram  TelegramConfig  `yaml:"telegram"`
 	Webhooks  WebhooksConfig  `yaml:"webhooks"`
+	MCP       MCPConfig       `yaml:"mcp"`
+}
+
+// MCPConfig holds the settings of the MCP endpoint (/api/v1/mcp).
+type MCPConfig struct {
+	OAuth MCPOAuthConfig `yaml:"oauth"`
+}
+
+// MCPOAuthConfig lets MCP clients connect with OAuth (ADR-0135).
+type MCPOAuthConfig struct {
+	// Enabled lets MCP clients such as ChatGPT and Claude connect to the MCP endpoint with OAuth: their user signs in to
+	// SpaceMan and chooses what the client may do. Off by default; API tokens work on the endpoint either way. It needs a
+	// public_url without a path that the client can reach, over https (http only on localhost). Turning it off stops every
+	// connection until it is on again.
+	Enabled bool `yaml:"enabled"`
+	// ClientMetadataURLs lists the clients that may ask for access by their client ID, which is the https URL of a document
+	// central fetches from the client's publisher. Nobody else can: there is no open registration. The default is ChatGPT,
+	// Claude, Claude Code and Visual Studio Code. A list here replaces the default.
+	ClientMetadataURLs []string `yaml:"client_metadata_urls"`
+	// Clients lists clients entered by hand, for those without such a document or whose document central can't fetch. Each
+	// has an id (not a URL; enter it in the client as its client ID, without a secret), a name and redirect_uris (https, or
+	// http on localhost). Only in the file, not as an environment override.
+	Clients []MCPOAuthClient `yaml:"clients"`
+}
+
+// MCPOAuthClient is an OAuth client entered by hand. It is public: PKCE protects it instead of a secret.
+type MCPOAuthClient struct {
+	ID           string   `yaml:"id"`
+	Name         string   `yaml:"name"`
+	RedirectURIs []string `yaml:"redirect_uris"`
 }
 
 // WebhooksConfig holds the settings of webhook sources (ADR-0129). The sources themselves are not configured here.

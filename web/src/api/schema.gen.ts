@@ -1238,6 +1238,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/mcp-authorizations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check an MCP client's request for access
+         * @description The consent page sends the query string its address was opened with. The answer is the request to show, or where to send the browser when the client made a mistake. Any other refusal is an error to show: never send the browser to the client then. The request can be answered for 10 minutes; opening it again is harmless. Needs a browser session.
+         */
+        post: operations["open-mcp-authorization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp-authorizations/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connect an MCP client
+         * @description Each grant is viewer, or operator when the client asked for it (max_role), in one space, and may be narrowed to some permissions like an API token's. It must be within your own grants; admin and "*" are refused. The client acts for you with them, only through the MCP endpoint, and loses anything you lose. Needs a browser session with a recent sign-in and second factor.
+         */
+        post: operations["approve-mcp-authorization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp-authorizations/deny": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refuse an MCP client's request
+         * @description The browser goes back to the client, which learns that access was denied. Needs a browser session.
+         */
+        post: operations["deny-mcp-authorization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp-connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Your connected MCP clients
+         * @description Connections that can still be used, newest first. An administrator sees everybody's in list-all-tokens, by mcp_client_id, and ends one with revoke-any-token.
+         */
+        get: operations["list-my-mcp-connections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp-connections/{connection_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Disconnect an MCP client
+         * @description Its next call fails. It can only come back through a new approval.
+         */
+        delete: operations["end-my-mcp-connection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/mcp-servers": {
         parameters: {
             query?: never;
@@ -6218,6 +6318,22 @@ export interface components {
              */
             valid_seconds?: number;
         };
+        "Approve-mcp-authorizationRequest": {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/Approve-mcp-authorizationRequest.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description When the connection ends, whatever the client does. 90 when absent
+             * @enum {integer}
+             */
+            expires_in_days?: 30 | 90 | 366;
+            grants: components["schemas"]["AuthTokenGrantInput"][];
+            handle: string;
+        };
         "Assign-human-actionRequest": {
             /**
              * Format: uri
@@ -6617,6 +6733,7 @@ export interface components {
             /** Format: date-time */
             last_used_at?: string;
             last_used_ip?: string;
+            mcp_client_id?: string;
             name: string;
             never_expires: boolean;
             parent_token_id?: string;
@@ -6848,6 +6965,8 @@ export interface components {
             commands_cancelled: number;
             /** Format: int64 */
             leases_renewed: number;
+            /** Format: int64 */
+            mcp_connections_ended: number;
             /** Format: int64 */
             open_human_actions: number;
             /** Format: int64 */
@@ -7459,6 +7578,15 @@ export interface components {
              */
             readonly $schema?: string;
             reason?: string;
+        };
+        "Deny-mcp-authorizationRequest": {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/Deny-mcp-authorizationRequest.json
+             */
+            readonly $schema?: string;
+            handle: string;
         };
         "Diff-prompt-versionsResponse": {
             /**
@@ -11481,6 +11609,15 @@ export interface components {
             available: boolean;
             items: components["schemas"]["MemoryCollection"][];
         };
+        "List-my-mcp-connectionsResponse": {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/List-my-mcp-connectionsResponse.json
+             */
+            readonly $schema?: string;
+            items: components["schemas"]["MCPConnection"][];
+        };
         "List-nodesResponse": {
             /**
              * Format: uri
@@ -11689,6 +11826,72 @@ export interface components {
             readonly $schema?: string;
             /** @description Where to send the browser to sign out at the SSO provider too (RP-initiated logout); null when there is none */
             provider_logout_url: string | null;
+        };
+        MCPAuthorization: {
+            /** @description An administrator entered this client in the configuration */
+            by_hand: boolean;
+            /** @description The host that vouches for the client: show it first. Absent for a client entered by hand */
+            client_host?: string;
+            client_id: string;
+            /** @description What the client calls itself. Plain text from outside unless by_hand */
+            client_name: string;
+            /** @description The client's own home page. Text from outside: do not link it unchecked */
+            client_uri?: string;
+            /** Format: int64 */
+            default_expires_in_days: number;
+            /**
+             * Format: date-time
+             * @description When the request can no longer be answered
+             */
+            expires_at: string;
+            /** @description The lives a connection can have */
+            expires_in_days: number[];
+            /** @description Names the request in approve and deny. A secret: keep it out of addresses and logs */
+            handle: string;
+            /** @description The answer goes to a program on the user's own computer, which could be any program there */
+            local_redirect: boolean;
+            /**
+             * @description The most the client asked for: viewer (read only) or operator
+             * @enum {string}
+             */
+            max_role: "viewer" | "operator";
+            /** @description Where the answer goes */
+            redirect_host: string;
+            redirect_uri: string;
+        };
+        MCPAuthorizationAnswered: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/MCPAuthorizationAnswered.json
+             */
+            readonly $schema?: string;
+            /** @description Send the browser here at once. Holds a one-time code after an approval: do not show, store or log it */
+            redirect_url: string;
+        };
+        MCPAuthorizationOpened: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/MCPAuthorizationOpened.json
+             */
+            readonly $schema?: string;
+            /** @description The client made a mistake: send the browser here instead of asking. Exactly one of request and redirect_url is set */
+            redirect_url?: string;
+            request?: components["schemas"]["MCPAuthorization"];
+        };
+        MCPConnection: {
+            client_id: string;
+            client_name: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            expires_at: string;
+            grants: components["schemas"]["AuthzGrant"][];
+            /** @description The ID of the connection's row among the API tokens (the audit and approvals name it) */
+            id: string;
+            /** Format: date-time */
+            last_used_at?: string;
         };
         MCPGrantBody: {
             /**
@@ -12178,6 +12381,16 @@ export interface components {
             mapped_grants: components["schemas"]["AuthzGrant"][];
             provision_reason?: string;
             would_provision: boolean;
+        };
+        "Open-mcp-authorizationRequest": {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example /api/v1/schemas/Open-mcp-authorizationRequest.json
+             */
+            readonly $schema?: string;
+            /** @description The page's query string, unchanged */
+            query: string;
         };
         OperatorMessage: {
             /** Format: date-time */
@@ -18540,6 +18753,163 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["List-limit-definitionsResponse"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "open-mcp-authorization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Open-mcp-authorizationRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MCPAuthorizationOpened"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "approve-mcp-authorization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Approve-mcp-authorizationRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MCPAuthorizationAnswered"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "deny-mcp-authorization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Deny-mcp-authorizationRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MCPAuthorizationAnswered"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-my-mcp-connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["List-my-mcp-connectionsResponse"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "end-my-mcp-connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

@@ -27,6 +27,7 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/buildinfo"
 	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/eventbus"
+	"github.com/aurimasniekis/go-spaceman/internal/mcpoauth"
 	"github.com/aurimasniekis/go-spaceman/internal/obs"
 	"github.com/aurimasniekis/go-spaceman/internal/obs/metrics"
 	"github.com/aurimasniekis/go-spaceman/internal/store"
@@ -82,6 +83,8 @@ type Deps struct {
 	// MCP serves the external MCP endpoint (MCPPath, ADR-0063) behind the API's middleware and mcpEndpoint's guard;
 	// nil leaves the path unserved.
 	MCP http.Handler
+	// MCPOAuth accepts the access tokens of MCP clients connected with OAuth, on MCPPath only (ADR-0135); nil: off.
+	MCPOAuth *mcpoauth.Service
 	// Ready reports readiness for the public system info.
 	Ready func() bool
 	// ProviderLogoutURL returns where to send the browser after signing out of an SSO session (RP-initiated logout,
