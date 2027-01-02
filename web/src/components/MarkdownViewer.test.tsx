@@ -1,5 +1,5 @@
 import { Drawer, MantineProvider } from '@mantine/core'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Attachment } from '@/api/client'
 import { MARKDOWN_FILE_LIMIT } from '@/lib/markdownFile'
@@ -55,7 +55,7 @@ describe('Markdown viewer from an attachment list', () => {
     serve('<script>window.pwned = 1</script>\n<img src=x onerror="window.pwned = 2">\n<iframe src="https://example.com"></iframe>\n\n[go](javascript:alert(1))\n\n![t](https://example.com/pixel.png)\n\n<form><input type="password"></form>\n')
     wrap(<AttachmentList spaceId="spc_1" list={[att('a', 'evil.md', 'text/html; charset=utf-8')]} />)
     open('evil.md')
-    await screen.findByRole('group', { name: 'Document' })
+    await waitFor(() => expect(document.querySelector('.sm-markdown')).not.toBeNull())
     const body = document.querySelector('.sm-markdown')!
     expect(body.querySelector('script, iframe, form, img, input, [onerror]')).toBeNull()
     expect(body.innerHTML).not.toContain('javascript:')
@@ -96,9 +96,8 @@ describe('Markdown viewer from an attachment list', () => {
     const button = await screen.findByRole('button', { name: 'Open a.md' })
     fireEvent.click(button)
     await dialog('a.md')
-    const doc = await screen.findByRole('group', { name: 'Document' })
-    await waitFor(() => expect(document.querySelector('.sm-viewer')).toContainElement(document.activeElement as HTMLElement))
-    expect(doc).toHaveAttribute('tabindex', '0')
+    await screen.findByText('text')
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Document' })).toHaveFocus())
     press('Escape')
     await gone()
     expect(onClose).not.toHaveBeenCalled()
@@ -107,15 +106,63 @@ describe('Markdown viewer from an attachment list', () => {
     expect(onClose).toHaveBeenCalledOnce()
   })
 
+  const slow = () => {
+    let arrive!: (body: string) => void
+    vi.stubGlobal('fetch', () => new Promise<Response>((done) => (arrive = (body) => done(new Response(body)))))
+    return (body: string) => arrive(body)
+  }
+
+  it('gives the document the focus for the scroll keys, also when it loads after the viewer has opened', async () => {
+    const arrive = slow()
+    wrap(<AttachmentList spaceId="spc_1" list={[att('a', 'a.md')]} />)
+    open('a.md')
+    await dialog('a.md')
+    const doc = screen.getByRole('group', { name: 'Document' })
+    await waitFor(() => expect(doc).toHaveFocus())
+    arrive('# Arrived')
+    await screen.findByRole('heading', { name: /Arrived/ })
+    expect(doc).toHaveFocus()
+  })
+
+  it('leaves the focus where the person has moved it while the document loaded', async () => {
+    const arrive = slow()
+    wrap(<AttachmentList spaceId="spc_1" list={[att('a', 'a.md')]} />)
+    open('a.md')
+    await dialog('a.md')
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Document' })).toHaveFocus())
+    const download = screen.getByRole('link', { name: 'Download' })
+    download.focus()
+    arrive('# Arrived')
+    await screen.findByRole('heading', { name: /Arrived/ })
+    expect(download).toHaveFocus()
+  })
+
+  it('keeps an in-document link of a nested viewer in that viewer', async () => {
+    const text = '[top](#setup) and a note[^1]\n\n## Setup\n\n[^1]: The note.\n'
+    vi.stubGlobal('fetch', async (u: string) => new Response(u === url('a') ? `[other.md](spaceman://attachment/${id('b')})\n\n${text}` : text))
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    wrap(<AttachmentList spaceId="spc_1" list={[att('a', 'proposal.md')]} />)
+    open('proposal.md')
+    fireEvent.click(await screen.findByRole('link', { name: 'other.md' }))
+    const inner = within(await dialog('other.md'))
+    const heading = await inner.findByRole('heading', { name: /Setup/ })
+    fireEvent.click(inner.getByRole('link', { name: 'top' }))
+    expect(heading).toHaveFocus()
+    fireEvent.click(inner.getByRole('link', { name: '1' }))
+    expect(inner.getByRole('group', { name: 'Document' })).toContainElement(document.activeElement as HTMLElement)
+    expect(scroll).toHaveBeenCalledTimes(2)
+    delete (Element.prototype as Partial<Element>).scrollIntoView
+  })
+
   it('scrolls to in-document links without changing the address', async () => {
     serve('[top](#a--b) and a note[^1]\n\n## A & B\n\n[^1]: The note.\n')
     const scroll = vi.fn()
     Element.prototype.scrollIntoView = scroll
     wrap(<AttachmentList spaceId="spc_1" list={[att('a', 'toc.md')]} />)
     open('toc.md')
-    await screen.findByRole('group', { name: 'Document' })
+    const heading = await screen.findByRole('heading', { name: /A & B/ })
     const before = window.location.href
-    const heading = screen.getByRole('heading', { name: /A & B/ })
     expect(fireEvent.click(screen.getByRole('link', { name: 'top' }))).toBe(false)
     expect(heading).toHaveFocus()
     expect(fireEvent.click(screen.getByRole('link', { name: '1' }))).toBe(false)

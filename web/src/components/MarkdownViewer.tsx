@@ -48,6 +48,8 @@ async function readText(res: Response): Promise<Loaded> {
 /** Scrolls to the target of an in-document link, inside the viewer: the page's address stays as it is. */
 function followAnchor(ev: MouseEvent<HTMLElement>) {
   if (ev.button !== 0 || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return
+  // A viewer opened from a link in this document is a portal: React passes its clicks up to here, but they are its own.
+  if (!ev.currentTarget.contains(ev.target as Node)) return
   const href = (ev.target as Element).closest('a')?.getAttribute('href')
   if (!href?.startsWith('#')) return
   ev.preventDefault()
@@ -128,23 +130,21 @@ function Document({ file }: { file: ViewerDocument }) {
     return () => abort.abort()
   }, [host, file.spaceId, file.id, large])
 
-  if (loaded.state === 'loading') return <Center className="sm-viewer-stage"><Loader aria-label="Loading document" /></Center>
-  if (loaded.state !== 'text') {
-    const [title, text] = {
-      large: ['This file is too large to show', `Files up to ${formatBytes(MARKDOWN_FILE_LIMIT)} open here. Download it to read it.`],
-      binary: ["This file isn't text", 'Download it instead.'],
-      failed: ["This file couldn't be loaded", 'Close the viewer and try again, or download the file.'],
-    }[loaded.state]
-    return (
-      <Box className="sm-viewer-stage">
-        <Alert color={loaded.state === 'failed' ? 'owlRed' : 'gray'} variant="light" title={title} m="auto">{text}</Alert>
-      </Box>
-    )
-  }
   return (
-    // Focused when the viewer opens, so the arrow and page keys scroll the document.
+    // Mounted while loading too, so the viewer's opening focus lands here and the arrow and page keys scroll the
+    // document once it has arrived. It is never moved later: a focus the person has moved stays where they put it.
     <Box className="sm-viewer-document" tabIndex={0} data-autofocus role="group" aria-label="Document" onClick={followAnchor}>
-      <MarkdownView source={loaded.text} spaceId={file.spaceId} />
+      {loaded.state === 'text' ? <MarkdownView source={loaded.text} spaceId={file.spaceId} /> : <Center h="100%"><Status state={loaded.state} /></Center>}
     </Box>
   )
+}
+
+function Status({ state }: { state: Exclude<Loaded['state'], 'text'> }) {
+  if (state === 'loading') return <Loader aria-label="Loading document" />
+  const [title, text] = {
+    large: ['This file is too large to show', `Files up to ${formatBytes(MARKDOWN_FILE_LIMIT)} open here. Download it to read it.`],
+    binary: ["This file isn't text", 'Download it instead.'],
+    failed: ["This file couldn't be loaded", 'Close the viewer and try again, or download the file.'],
+  }[state]
+  return <Alert color={state === 'failed' ? 'owlRed' : 'gray'} variant="light" title={title} m="auto">{text}</Alert>
 }

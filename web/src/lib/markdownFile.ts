@@ -1,7 +1,7 @@
 /**
  * The largest Markdown file the viewer renders, in bytes; a larger one is only offered as a download. Rendering runs on
- * the main thread, and a hostile file costs far more than a long one: unclosed tags at 1 MiB blocked Chromium for over a
- * minute, at 500 KB for about 11 seconds.
+ * the main thread, and a hostile file costs far more than a long one: at 512 KiB, unclosed tags blocked headless Chromium
+ * for 14 to 39 seconds and a file of many footnotes for 46 seconds. This limit does not bound that.
  */
 export const MARKDOWN_FILE_LIMIT = 512 * 1024
 
