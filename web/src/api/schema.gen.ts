@@ -1307,7 +1307,7 @@ export interface paths {
         };
         /**
          * Your connected MCP clients
-         * @description Connections that can still be used, newest first. An administrator sees everybody's in list-all-tokens, by mcp_client_id, and ends one with revoke-any-token.
+         * @description Connections that can still be used, newest first. Needs a browser session. An administrator sees everybody's in list-all-tokens, by mcp_client_id, and ends one with revoke-any-token.
          */
         get: operations["list-my-mcp-connections"];
         put?: never;
@@ -1330,7 +1330,7 @@ export interface paths {
         post?: never;
         /**
          * Disconnect an MCP client
-         * @description Its next call fails. It can only come back through a new approval.
+         * @description Its next call fails. It can only come back through a new approval. Needs a browser session.
          */
         delete: operations["end-my-mcp-connection"];
         options?: never;

@@ -11912,11 +11912,14 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      a document (client ID metadata documents); the default is ChatGPT, Claude, Claude Code and Visual Studio Code, and a list
      replaces it. `clients` holds clients entered by hand, with a name and redirect addresses, for everything else. Both are public
      clients with PKCE (S256). **There is no open registration:** anybody could then put a consent page in front of a user.
+     The list holds for as long as a connection lives, not only when it is made: a client taken off it is refused its access
+     tokens, refreshes, codes and approvals. Its connections are kept and work again if it is listed again, as when the
+     setting is turned off and on; ending them is a separate act.
   6. **Fetching documents.** Only for a listed client, checked before anything is fetched; https, public addresses only (checked
      after name resolution), no redirects, 32 KiB, 4 seconds, cached for at most 5 minutes; the document must name its own
      address as `client_id`. Anyone who can open the consent page can cause a fetch, so it is limited per address.
   7. **Rotation without grace.** A refresh token works once. A second use ends the connection, in the same transaction, and is
-     audited (`mcp_connection.reuse_detected`). We had thought of 60 seconds in which a client may repeat a refresh whose
+     audited (`mcp_connection.reuse_detected`), also when the request that showed it is cancelled. We had thought of 60 seconds in which a client may repeat a refresh whose
      answer it lost. The library has no such grace and it would weaken the detection, so there is none: such a client
      must be connected again. Codes live 60 seconds; a second use ends the connection too.
   8. **Answers.** A request to the endpoint without a token gets 401 with `resource_metadata` and `scope`, where the cross-site check
@@ -11927,7 +11930,9 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      limit on failed bearers: a client renews its token only after a 401, and many users of a hosted client share its
      addresses. Guessing 256 random bits doesn't need that limit.
   9. **When it ends.** The user or an administrator ends it, the client revokes it, its life is over, a token is reused, or its
-     last space is purged. A disabled user or a lost role stops it on the next call, as for an API token. **A restore ends
+     last space is purged. A disabled user or a lost role stops it on the next call, as for an API token; a disabled user's
+     client also gets no new tokens. A password reset, a second-factor change or ending the user's sessions does **not** end a
+     connection, as it does not revoke an API token. **A restore ends
      every connection:** the backup may hold one that was ended since, and doesn't know the client's newer refresh token.
   10. **Off means off.** With the setting off (the default) no address is added: `/oauth/…` and `/.well-known/…` are a plain 404. The
       latter used to answer with the web UI's page, which a client could take for a document. Turning it off stops all
@@ -11935,13 +11940,15 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
 - **The consent page's operations** (`open-`, `approve-`, `deny-mcp-authorization`, `list-my-mcp-connections`, `end-my-mcp-connection`)
   need the user's browser session. They are not MCP tools, not in Telegram and not CLI commands. The page sends the query
   string it was opened with. The server checks it and returns either the request to show or the address to go to. A mistake
-  in the client or its redirect address is only shown, and the browser never goes there.
+  in the client or its redirect address is only shown, and the browser never goes there. A user can have 20 requests waiting
+  for a decision, and there are 1000 in all.
 - **One address.** Issuer, resource and endpoints are on `public_url`, which must be https (http on localhost only) and have
   no path. Nothing in the tables or tokens rules out a separate address for MCP later.
 - **Migration 0105** adds the tables and `api_tokens.mcp_client_id`. It is forward-only and changes no row.
 - **Residual risk:** threat T-91. A client that got write access can use every write tool in the chosen spaces without asking,
   as with an API token. The name a client gives itself is only as good as the host of its document. A hosted client keeps
-  its tokens at its provider. Two parallel refreshes of an honest client end its connection.
+  its tokens at its provider. Two parallel refreshes of an honest client end its connection. A connection made while an
+  account was taken over stays after the account is recovered, until it is ended.
 - **Rejected:** dynamic client registration (point 5); a token format a resource server can check by itself (revocation would wait
   for its end); copying the access into the OAuth grant (two places to authorize from); an API token made behind the scenes
   and handed to the client (it would work on the whole API).

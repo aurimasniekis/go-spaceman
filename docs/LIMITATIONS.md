@@ -599,9 +599,15 @@ Holding accounts and parking runs at a Claude usage limit (ADR-0079, SM-RUN-004.
   page yet, so no client can finish connecting. Until then a client must send `Authorization: Bearer spaceman_at_…`. Tested
   with a test client only; no real client has connected.
 - **OAuth connections: what they don't do.** No open registration: a client that is not on the list and can't be given a client
-  ID by hand can't connect. No admin access, no "all spaces" and no file upload (`create_attachment_upload`). A client that
-  refreshes twice with the same refresh token, for example after losing an answer, loses its connection and must be
-  connected again. A restore from a backup ends all connections.
+  ID by hand can't connect. No admin access, no "all spaces" and no file upload (`create_attachment_upload`). A restore from
+  a backup ends all connections. A refresh that asks for fewer scopes than the connection has is refused (`invalid_scope`);
+  the connection stays.
+- **OAuth connections: a repeated refresh token ends the connection.** A client that refreshes twice with the same refresh
+  token, for example in parallel or after losing an answer, must be connected again. Clients are reported to do this today,
+  so expect connections to be lost.
+- **OAuth connections outlive a password reset.** Resetting a password, changing the second factor or ending a user's
+  sessions does not end their connections, as it does not revoke their API tokens. End them too: the user their own, an
+  administrator any (`spaceman token revoke` with the connection's ID), or disable the user.
 - **OAuth connections: client documents are fetched with Go's default `User-Agent`.** If a publisher starts to refuse it, enter the
   client by hand (`mcp.oauth.clients`) with an ID of its own.
 - **External endpoint: no heartbeat.** An answer is one JSON document after the tool has run, and nothing is sent before. No

@@ -8,6 +8,7 @@ package mcpoauth
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -175,6 +176,16 @@ func (svc *Service) transact(ctx context.Context, name string, fn func(oauth.TxQ
 // record writes the audit entry of a change in the change's transaction. An approval is recorded with its access by
 // auth.CreateMCPConnectionTx, and a routine refresh is not recorded, as using an API token isn't.
 func (svc *Service) record(ctx context.Context, q oauth.TxQuerier, e oauth.Event) error {
+	own, ok := q.(txQuerier)
+	if !ok {
+		return fmt.Errorf("mcpoauth: unexpected querier %T", q)
+	}
+	if e.Type == oauth.EventTokenIssued || e.Type == oauth.EventTokenRefreshed {
+		// An error here rolls the exchange back, so the code or refresh token is not used up.
+		if err := svc.mayIssue(ctx, own.tx, e); err != nil {
+			return err
+		}
+	}
 	action := ""
 	actor := audit.System
 	switch e.Type {
@@ -188,10 +199,6 @@ func (svc *Service) record(ctx context.Context, q oauth.TxQuerier, e oauth.Event
 		action = "mcp_connection.ended_by_client"
 	default:
 		return nil
-	}
-	own, ok := q.(txQuerier)
-	if !ok {
-		return fmt.Errorf("mcpoauth: unexpected querier %T", q)
 	}
 	details := map[string]any{"client_id": e.ClientID}
 	if e.UserID != "" {
@@ -207,14 +214,44 @@ func (svc *Service) record(ctx context.Context, q oauth.TxQuerier, e oauth.Event
 	return err
 }
 
-// note logs what changes nothing: requests and refusals. An event holds no code, token or verifier.
+// mayIssue refuses tokens for a client that is off the list or a user who is disabled. The grant stays: it works again
+// once the reason is gone.
+func (svc *Service) mayIssue(ctx context.Context, tx *store.Tx, e oauth.Event) error {
+	refused := &oauth.Error{Code: oauth.CodeInvalidGrant, Status: http.StatusBadRequest, Description: "the grant can't be used now"}
+	if !svc.listed(e.ClientID) {
+		return refused
+	}
+	u, err := tx.Q.GetUser(ctx, e.UserID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && u.Enabled == 0) {
+		return refused
+	}
+	return err
+}
+
+// listed reports whether the configuration lists the client.
+func (svc *Service) listed(clientID string) bool {
+	return svc.metadata[clientID] || slices.ContainsFunc(svc.o.Clients, func(c Client) bool { return c.ID == clientID })
+}
+
+// note gets what no transaction recorded: requests, refusals, and a reuse whose transaction failed, after which the
+// library ended the connection in another one. An event holds no code, token or verifier.
 func (svc *Service) note(ctx context.Context, e oauth.Event) {
-	if e.Type == oauth.EventRejected {
+	switch e.Type {
+	case oauth.EventRejected:
 		level := slog.LevelInfo
 		if e.Reason == "server_error" {
 			level = slog.LevelError // the library doesn't say what failed
 		}
-		svc.o.Log.Log(ctx, level, "MCP OAuth request refused", slog.String("client_id", e.ClientID), slog.String("grant_id", e.GrantID), slog.String("cause", e.Reason))
+		// A request can put anything in client_id, a token sent there by mistake included.
+		client := e.ClientID
+		if client != "" && !svc.listed(client) {
+			client = "unlisted"
+		}
+		svc.o.Log.Log(ctx, level, "MCP OAuth request refused", slog.String("client_id", client), slog.String("grant_id", e.GrantID), slog.String("cause", e.Reason))
+	case oauth.EventReuseDetected:
+		svc.o.Log.Warn("MCP OAuth code or refresh token used twice", slog.String("grant_id", e.GrantID))
+		// record logs its own failure.
+		_ = svc.s.W().TxNamed(ctx, "mcpoauth.audit_reuse", func(tx *store.Tx) error { return svc.record(ctx, asQuerier(tx), e) })
 	}
 }
 
@@ -241,6 +278,9 @@ func (svc *Service) Authenticate(ctx context.Context, bearer, ip string) (*auth.
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !svc.listed(g.ClientID) {
+		return nil, auth.ErrUnauthorized
 	}
 	p, err := svc.auth.MCPConnectionPrincipal(ctx, g.ID, ip)
 	if err != nil {
@@ -320,20 +360,25 @@ type Request struct {
 	ExpiresAt time.Time
 }
 
+var errUnlisted = apperr.New(apperr.CodeForbidden, "this app is not on the list of MCP clients that may connect (mcp.oauth in the configuration)")
+
+// opener is the context key of the user who opens a request, for the store's limit per user.
+type opener struct{}
+
 // Open checks the query a client sent its user with and stores the request. It returns the request, or the address to
 // send the browser back to with an error. Any other refusal is an error to show: the address can't be trusted then.
-func (svc *Service) Open(ctx context.Context, ip, query string) (req *Request, redirect string, err error) {
+func (svc *Service) Open(ctx context.Context, userID, ip, query string) (req *Request, redirect string, err error) {
 	q, err := url.ParseQuery(strings.TrimPrefix(query, "?"))
 	if err != nil {
 		return nil, "", apperr.New(apperr.CodeInvalid, "the request of the app is malformed")
 	}
 	p := oauth.AuthorizeParamsFromQuery(q)
-	if !svc.metadata[p.ClientID] && !slices.ContainsFunc(svc.o.Clients, func(c Client) bool { return c.ID == p.ClientID }) {
+	if !svc.listed(p.ClientID) {
 		// Checked before anything is fetched.
-		return nil, "", apperr.New(apperr.CodeForbidden, "this app is not on the list of MCP clients that may connect (mcp.oauth in the configuration)")
+		return nil, "", errUnlisted
 	}
 	p.Scope = askedScopes(p.Scope)
-	handle, oerr := svc.srv.Authorize(ctx, ip, p)
+	handle, oerr := svc.srv.Authorize(context.WithValue(ctx, opener{}, userID), ip, p)
 	if oerr != nil {
 		if u := oerr.RedirectURL(); u != "" {
 			return nil, u, nil
@@ -410,6 +455,9 @@ func (svc *Service) Approve(ctx context.Context, p *auth.Principal, handle strin
 	if err != nil {
 		return "", err
 	}
+	if !svc.listed(req.ClientID) {
+		return "", errUnlisted
+	}
 	scopes := []string{ScopeRead}
 	if write {
 		if !req.Write {
@@ -451,8 +499,12 @@ func (svc *Service) Deny(ctx context.Context, p *auth.Principal, handle string) 
 	return res.RedirectURL, err
 }
 
-// Purge deletes expired requests, codes, tokens and grants. It also runs while OAuth is off.
-func Purge(ctx context.Context, st *store.Store) error {
+// Purge deletes expired requests, codes, tokens and grants. It also runs while OAuth is off (svc nil). While it is on,
+// the library's clean-up does it, which also forgets old failed client sign-ins, kept in memory.
+func Purge(ctx context.Context, st *store.Store, svc *Service) error {
+	if svc != nil {
+		return svc.srv.Purge(ctx)
+	}
 	db := &dbStore{s: st}
 	if err := db.PurgeRequests(ctx, st.Now()); err != nil {
 		return err

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -52,6 +53,8 @@ type oauthEnv struct {
 	olga        *auth.User
 	ui          *client
 	totp        []byte
+	// commitFault, when set, runs before each commit of central's store (store.Options.CommitFault).
+	commitFault atomic.Pointer[func() error]
 }
 
 // metadataServer serves one client's metadata document over TLS, and the network policy that reaches it.
@@ -77,7 +80,15 @@ func newOAuthEnv(t *testing.T) *oauthEnv {
 		c.HTTP.TrustedProxies = []string{"127.0.0.1/32"}
 		c.MCP.OAuth = config.MCPOAuthConfig{Enabled: true, ClientMetadataURLs: []string{id},
 			Clients: []config.MCPOAuthClient{{ID: "by-hand", Name: "By Hand", RedirectURIs: []string{"http://localhost:8787/callback"}}}}
-	}, func(o *app.Options) { o.MCPOAuthFetch = policy }, func(c *app.Central) {
+	}, func(o *app.Options) {
+		o.MCPOAuthFetch = policy
+		o.StoreCommitFault = func() error {
+			if f := e.commitFault.Load(); f != nil {
+				return (*f)()
+			}
+			return nil
+		}
+	}, func(c *app.Central) {
 		c.UI = webui.Handler(fstest.MapFS{"index.html": {Data: []byte("<html>the web UI</html>")}})
 	})
 	ctx := context.Background()
@@ -633,6 +644,14 @@ func TestMCPOAuthTokenOnlyOnTheMCPEndpoint(t *testing.T) {
 	if r := e.ui.do("DELETE", "/mcp-connections/"+p.TokenID, nil); r.status != 404 {
 		t.Errorf("ending an API token as a connection: %d", r.status)
 	}
+	// Listing and ending connections are the browser's: not even their user's API token may.
+	bot := e.client()
+	bot.bearer = userToken(t, e.c.Auth, "uma@example.com", []auth.GrantInput{{Role: authz.RoleAdmin, Domain: authz.Global}})
+	expect(t, bot.do("GET", "/mcp-connections", nil), 403)
+	expect(t, bot.do("DELETE", "/mcp-connections/"+id, nil), 403)
+	if len(e.connections()) != 1 {
+		t.Error("an API token ended a connection")
+	}
 	// A browser and a cookie session stay out.
 	if s, _ := e.mcpPost(tok.Access, map[string]string{"Origin": e.srv.URL}); s != 403 {
 		t.Errorf("a browser with an access token: %d", s)
@@ -903,13 +922,130 @@ func TestMCPOAuthPurge(t *testing.T) {
 		want  string // requests, codes, tokens, grants
 	}{{0, "1 1 2 1"}, {11 * time.Minute, "0 1 2 1"}, {26 * time.Hour, "0 0 1 1"}, {31 * 24 * time.Hour, "0 0 0 1"}, {60 * 24 * time.Hour, "0 0 0 0"}} {
 		e.clk.Advance(step.after)
-		if err := mcpoauth.Purge(ctx, e.c.Store); err != nil {
+		// Alternately with OAuth on and off.
+		svc := e.c.MCPOAuth
+		if step.after%(2*time.Hour) != 0 {
+			svc = nil
+		}
+		if err := mcpoauth.Purge(ctx, e.c.Store, svc); err != nil {
 			t.Fatal(err)
 		}
 		if got := rows(); got != step.want {
 			t.Fatalf("after another %s: %s, want %s", step.after, got, step.want)
 		}
 	}
+}
+
+// A client taken off the list is refused as long as it is off it: its access tokens, its refreshes, its code and the
+// approval of a request it opened before. Nothing is used up, so listing it again brings all of them back (ADR-0135).
+func TestMCPOAuthUnlistedClient(t *testing.T) {
+	t.Parallel()
+	e := newOAuthEnv(t)
+	ctx := context.Background()
+	tok := e.connect(grant("viewer", e.alpha))
+	code := e.approve(nil, grant("viewer", e.alpha))
+	waiting := e.open(nil).Request
+
+	// The same central, restarted without the client in its configuration.
+	without, err := mcpoauth.New(e.c.Store, e.c.Keyring, e.c.Auth, e.c.Audit,
+		mcpoauth.Options{PublicURL: e.srv.URL, ResourcePath: api.MCPPath, Clock: e.clk, Log: slog.New(slog.NewTextHandler(e.logs, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := without.Authenticate(ctx, tok.Access, ""); !errors.Is(err, auth.ErrUnauthorized) {
+		t.Errorf("the access token: %v", err)
+	}
+	for what, form := range map[string]url.Values{"the refresh token": e.refreshForm(tok.Refresh), "the code": e.codeForm(code)} {
+		if s, body := oauthPost(ctx, without, form); s != 400 || !strings.Contains(body, "invalid_grant") {
+			t.Errorf("%s: %d %s", what, s, body)
+		}
+	}
+	viewer := []auth.TokenGrantInput{{Role: authz.RoleViewer, Domain: e.alpha}}
+	if _, err := without.Approve(ctx, &auth.Principal{User: e.olga, SessionID: "ses_test"}, waiting.Handle, viewer, 0); !errors.Is(err, apperr.ErrForbidden) {
+		t.Errorf("approving: %v", err)
+	}
+
+	if s, _ := e.mcpPost(e.refresh(tok.Refresh).Access, nil); s != 200 {
+		t.Errorf("listed again: %d", s)
+	}
+	if s, out := e.form("/oauth/token", e.codeForm(code)); s != 200 {
+		t.Errorf("the code, listed again: %d %s", s, out.Error)
+	}
+	expect(t, e.ui.do("POST", "/mcp-authorizations/approve", map[string]any{"handle": waiting.Handle, "grants": []any{grant("viewer", e.alpha)}}), 200)
+}
+
+// oauthPost posts a token request straight to a service.
+func oauthPost(ctx context.Context, svc *mcpoauth.Service, form url.Values) (int, string) {
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	svc.ServeHTTP(rec, r)
+	return rec.Code, rec.Body.String()
+}
+
+// A disabled user's client gets no new tokens, and keeps the refresh token it has (ADR-0135).
+func TestMCPOAuthDisabledUserRefresh(t *testing.T) {
+	t.Parallel()
+	e := newOAuthEnv(t)
+	ctx := context.Background()
+	sys := audit.Actor{Type: audit.ActorSystem, ID: "test"}
+	tok := e.connect(grant("viewer", e.alpha))
+	if _, err := e.c.Auth.SetEnabled(ctx, sys, e.olga.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	rows := e.count("SELECT count(*) FROM mcp_oauth_tokens")
+	if s, out := e.form("/oauth/token", e.refreshForm(tok.Refresh)); s != 400 || out.Error != "invalid_grant" {
+		t.Fatalf("refresh of a disabled user: %d %s", s, out.Error)
+	}
+	if n := e.count("SELECT count(*) FROM mcp_oauth_tokens"); n != rows {
+		t.Fatalf("%d token rows, was %d", n, rows)
+	}
+	if _, err := e.c.Auth.SetEnabled(ctx, sys, e.olga.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	e.refresh(tok.Refresh)
+}
+
+// A reuse is in the audit log also when the transaction that found it fails, here because the client hung up (ADR-0135).
+func TestMCPOAuthReuseRecordedWhenTheClientHangsUp(t *testing.T) {
+	t.Parallel()
+	e := newOAuthEnv(t)
+	tok := e.connect(grant("viewer", e.alpha))
+	e.refresh(tok.Refresh)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var once sync.Once
+	fault := func() (err error) {
+		once.Do(func() { cancel(); err = context.Canceled })
+		return err
+	}
+	e.commitFault.Store(&fault)
+	oauthPost(ctx, e.c.MCPOAuth, e.refreshForm(tok.Refresh))
+	e.commitFault.Store(nil)
+	if ctx.Err() == nil {
+		t.Fatal("no commit was failed")
+	}
+	if n := e.count("SELECT count(*) FROM audit_events WHERE action = 'mcp_connection.reuse_detected'"); n != 1 {
+		t.Errorf("%d reuse events", n)
+	}
+	if n := len(e.connections()); n != 0 {
+		t.Errorf("%d connections left", n)
+	}
+}
+
+// One user's unanswered requests don't take the room of others (ADR-0135).
+func TestMCPOAuthPendingRequestsPerUser(t *testing.T) {
+	t.Parallel()
+	e := newOAuthEnv(t)
+	for range 20 {
+		e.open(nil)
+	}
+	expect(t, e.ui.do("POST", "/mcp-authorizations", map[string]any{"query": e.query(nil)}), 429)
+	other, _, _ := signIn(t, e.harness, "ada@example.com", nil)
+	expect(t, other.do("POST", "/mcp-authorizations", map[string]any{"query": e.query(nil)}), 200)
+	// Answered or expired requests no longer count.
+	e.clk.Advance(11 * time.Minute)
+	e.open(nil)
 }
 
 // With the setting off (the default) nothing is added: every new path is a plain 404, never the web UI's page, and the

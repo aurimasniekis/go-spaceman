@@ -15,8 +15,12 @@ import (
 	"github.com/aurimasniekis/go-spaceman/internal/store/db"
 )
 
-// maxPendingRequests bounds the authorization requests waiting for a decision. Only signed-in users create them.
-const maxPendingRequests = 1000
+// The authorization requests waiting for a decision are bounded, in all and for each user, so that one user can't take
+// the room of the others. Only signed-in users create them.
+const (
+	maxPendingRequests = 1000
+	maxPendingPerUser  = 20
+)
 
 // payload is the library's application payload of a grant. It is empty on purpose: what a connection may do is in the
 // role grants of its api_tokens row, which every request checks, and a copy here could only differ from them.
@@ -187,18 +191,25 @@ func (st *dbStore) MarkClientUsedTx(ctx context.Context, q oauth.Querier, id str
 
 func (st *dbStore) PutRequest(ctx context.Context, digest []byte, r oauth.PendingRequest) error {
 	full := false
+	userID, _ := ctx.Value(opener{}).(string)
 	err := st.s.W().TxNamed(ctx, "mcpoauth.put_request", func(tx *store.Tx) error {
 		n, err := tx.Q.CountLiveMCPOAuthRequests(ctx, micros(r.CreatedAt))
 		if err != nil {
 			return err
 		}
-		if full = n >= maxPendingRequests; full {
+		var own int64
+		if userID != "" {
+			if own, err = tx.Q.CountUserMCPOAuthRequests(ctx, db.CountUserMCPOAuthRequestsParams{UserID: userID, Now: micros(r.CreatedAt)}); err != nil {
+				return err
+			}
+		}
+		if full = n >= maxPendingRequests || own >= maxPendingPerUser; full {
 			return nil
 		}
 		return tx.Q.PutMCPOAuthRequest(ctx, db.PutMCPOAuthRequestParams{Digest: digest, ClientID: r.ClientID, ClientName: r.ClientName,
 			ClientUri: r.ClientURI, ClientSource: string(r.ClientSource), NoRefresh: flag(r.NoRefresh), RedirectUri: r.RedirectURI, State: r.State,
 			CodeChallenge: r.CodeChallenge, Scopes: strings.Join(r.Scopes, " "), Resource: r.Resource, CreatedAt: micros(r.CreatedAt),
-			ExpiresAt: micros(r.ExpiresAt)})
+			ExpiresAt: micros(r.ExpiresAt), UserID: userID})
 	})
 	if err == nil && full {
 		return oauth.ErrStoreFull

@@ -43,6 +43,22 @@ func (q *Queries) CountUnusedMCPOAuthClients(ctx context.Context) (int64, error)
 	return count, err
 }
 
+const countUserMCPOAuthRequests = `-- name: CountUserMCPOAuthRequests :one
+SELECT count(*) FROM mcp_oauth_requests WHERE user_id = ?1 AND expires_at > ?2
+`
+
+type CountUserMCPOAuthRequestsParams struct {
+	UserID string
+	Now    int64
+}
+
+func (q *Queries) CountUserMCPOAuthRequests(ctx context.Context, arg CountUserMCPOAuthRequestsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countUserMCPOAuthRequests, arg.UserID, arg.Now)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const evictUnusedMCPOAuthClients = `-- name: EvictUnusedMCPOAuthClients :exec
 DELETE FROM mcp_oauth_clients WHERE id IN (
   SELECT c.id FROM mcp_oauth_clients c WHERE c.last_used_at IS NULL ORDER BY c.created_at, c.id LIMIT ?1)
@@ -120,7 +136,7 @@ func (q *Queries) GetMCPOAuthGrant(ctx context.Context, id string) (McpOauthGran
 }
 
 const getMCPOAuthRequest = `-- name: GetMCPOAuthRequest :one
-SELECT digest, client_id, client_name, client_uri, client_source, no_refresh, redirect_uri, state, code_challenge, scopes, resource, created_at, expires_at FROM mcp_oauth_requests WHERE digest = ?
+SELECT digest, client_id, client_name, client_uri, client_source, no_refresh, redirect_uri, state, code_challenge, scopes, resource, created_at, expires_at, user_id FROM mcp_oauth_requests WHERE digest = ?
 `
 
 func (q *Queries) GetMCPOAuthRequest(ctx context.Context, digest []byte) (McpOauthRequest, error) {
@@ -140,6 +156,7 @@ func (q *Queries) GetMCPOAuthRequest(ctx context.Context, digest []byte) (McpOau
 		&i.Resource,
 		&i.CreatedAt,
 		&i.ExpiresAt,
+		&i.UserID,
 	)
 	return i, err
 }
@@ -361,8 +378,8 @@ func (q *Queries) PutMCPOAuthGrant(ctx context.Context, arg PutMCPOAuthGrantPara
 
 const putMCPOAuthRequest = `-- name: PutMCPOAuthRequest :exec
 INSERT INTO mcp_oauth_requests (digest, client_id, client_name, client_uri, client_source, no_refresh, redirect_uri, state, code_challenge,
-  scopes, resource, created_at, expires_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  scopes, resource, created_at, expires_at, user_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type PutMCPOAuthRequestParams struct {
@@ -379,6 +396,7 @@ type PutMCPOAuthRequestParams struct {
 	Resource      string
 	CreatedAt     int64
 	ExpiresAt     int64
+	UserID        string
 }
 
 func (q *Queries) PutMCPOAuthRequest(ctx context.Context, arg PutMCPOAuthRequestParams) error {
@@ -396,6 +414,7 @@ func (q *Queries) PutMCPOAuthRequest(ctx context.Context, arg PutMCPOAuthRequest
 		arg.Resource,
 		arg.CreatedAt,
 		arg.ExpiresAt,
+		arg.UserID,
 	)
 	return err
 }
@@ -465,7 +484,7 @@ func (q *Queries) RotateMCPOAuthClientSecret(ctx context.Context, arg RotateMCPO
 }
 
 const takeMCPOAuthRequest = `-- name: TakeMCPOAuthRequest :one
-DELETE FROM mcp_oauth_requests WHERE digest = ? RETURNING digest, client_id, client_name, client_uri, client_source, no_refresh, redirect_uri, state, code_challenge, scopes, resource, created_at, expires_at
+DELETE FROM mcp_oauth_requests WHERE digest = ? RETURNING digest, client_id, client_name, client_uri, client_source, no_refresh, redirect_uri, state, code_challenge, scopes, resource, created_at, expires_at, user_id
 `
 
 func (q *Queries) TakeMCPOAuthRequest(ctx context.Context, digest []byte) (McpOauthRequest, error) {
@@ -485,6 +504,7 @@ func (q *Queries) TakeMCPOAuthRequest(ctx context.Context, digest []byte) (McpOa
 		&i.Resource,
 		&i.CreatedAt,
 		&i.ExpiresAt,
+		&i.UserID,
 	)
 	return i, err
 }

@@ -62,6 +62,8 @@ type MCPConnection struct {
 	LastUsedAt *time.Time    `json:"last_used_at,omitempty"`
 }
 
+var errNotInBrowser = apperr.New(apperr.CodeForbidden, "only a person signed in to the web UI can see and end their connections")
+
 var errMCPOAuthOff = apperr.New(apperr.CodeNotFound, "MCP clients can't connect with OAuth here: mcp.oauth.enabled is off")
 
 // RegisterMCPOAuth registers the consent page's operations. With svc nil (OAuth off) each answers 404.
@@ -84,7 +86,7 @@ func RegisterMCPOAuth(svc *mcpoauth.Service) func(api huma.API, d *Deps) {
 				if !PrincipalFrom(ctx).WebSession() {
 					return nil, d.fail(ctx, "mcp_authorization.open", apperr.New(apperr.CodeForbidden, "only a person signed in to the web UI can connect an MCP client"))
 				}
-				r, redirect, err := svc.Open(ctx, ClientIP(ctx), in.Body.Query)
+				r, redirect, err := svc.Open(ctx, PrincipalFrom(ctx).User.ID, ClientIP(ctx), in.Body.Query)
 				if err != nil {
 					return nil, d.fail(ctx, "mcp_authorization.open", err)
 				}
@@ -132,7 +134,7 @@ func RegisterMCPOAuth(svc *mcpoauth.Service) func(api huma.API, d *Deps) {
 				return &struct{ Body MCPAuthorizationAnswered }{Body: MCPAuthorizationAnswered{RedirectURL: u}}, nil
 			})
 		huma.Register(api, huma.Operation{OperationID: "list-my-mcp-connections", Method: http.MethodGet, Path: "/mcp-connections", Summary: "Your connected MCP clients",
-			Description: "Connections that can still be used, newest first. An administrator sees everybody's in list-all-tokens, by mcp_client_id, and ends one with revoke-any-token.",
+			Description: "Connections that can still be used, newest first. Needs a browser session. An administrator sees everybody's in list-all-tokens, by mcp_client_id, and ends one with revoke-any-token.",
 			Tags:        tags},
 			func(ctx context.Context, _ *struct{}) (*struct {
 				Body struct {
@@ -141,6 +143,9 @@ func RegisterMCPOAuth(svc *mcpoauth.Service) func(api huma.API, d *Deps) {
 			}, error) {
 				if svc == nil {
 					return nil, d.fail(ctx, "mcp_connections.list", errMCPOAuthOff)
+				}
+				if !PrincipalFrom(ctx).WebSession() {
+					return nil, d.fail(ctx, "mcp_connections.list", errNotInBrowser)
 				}
 				ts, err := d.Auth.ListMCPConnections(ctx, PrincipalFrom(ctx).User.ID)
 				if err != nil {
@@ -158,12 +163,15 @@ func RegisterMCPOAuth(svc *mcpoauth.Service) func(api huma.API, d *Deps) {
 				return out, nil
 			})
 		huma.Register(api, huma.Operation{OperationID: "end-my-mcp-connection", Method: http.MethodDelete, Path: "/mcp-connections/{connection_id}",
-			Summary: "Disconnect an MCP client", Description: "Its next call fails. It can only come back through a new approval.", Tags: tags, DefaultStatus: http.StatusNoContent},
+			Summary: "Disconnect an MCP client", Description: "Its next call fails. It can only come back through a new approval. Needs a browser session.", Tags: tags, DefaultStatus: http.StatusNoContent},
 			func(ctx context.Context, in *struct {
 				ID string `path:"connection_id" pattern:"^atk_[0-9a-z]{26}$"`
 			}) (*struct{}, error) {
 				if svc == nil {
 					return nil, d.fail(ctx, "mcp_connections.end", errMCPOAuthOff)
+				}
+				if !PrincipalFrom(ctx).WebSession() {
+					return nil, d.fail(ctx, "mcp_connections.end", errNotInBrowser)
 				}
 				t, err := d.Auth.GetAPIToken(ctx, in.ID)
 				if err != nil || t.MCPClientID == "" || t.UserID != PrincipalFrom(ctx).User.ID {

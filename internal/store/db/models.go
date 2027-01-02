@@ -1073,6 +1073,7 @@ type McpOauthRequest struct {
 	Resource      string
 	CreatedAt     int64
 	ExpiresAt     int64
+	UserID        string
 }
 
 type McpOauthToken struct {

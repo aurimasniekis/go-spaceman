@@ -11,18 +11,21 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aurimasniekis/go-x/netpolicy"
 
 	"github.com/aurimasniekis/go-spaceman/internal/apperr"
 	"github.com/aurimasniekis/go-spaceman/internal/audit"
+	"github.com/aurimasniekis/go-spaceman/internal/clock"
 	"github.com/aurimasniekis/go-spaceman/internal/keyring"
 )
 
 // service is a Service that fetches documents from a TLS server answering with serve. Access can't be approved with it.
-func service(t *testing.T, serve http.HandlerFunc, policy func(*netpolicy.Policy)) (*Service, string, *bytes.Buffer) {
+func service(t *testing.T, serve http.HandlerFunc, policy func(*netpolicy.Policy), mod ...func(*Options)) (*Service, string, *bytes.Buffer) {
 	t.Helper()
 	srv := httptest.NewTLSServer(serve)
 	t.Cleanup(srv.Close)
@@ -44,8 +47,12 @@ func service(t *testing.T, serve http.HandlerFunc, policy func(*netpolicy.Policy
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
-	svc, err := New(st, kr, nil, audit.NewWriter(kr), Options{PublicURL: "https://spaceman.example", ResourcePath: "/api/v1/mcp", MetadataURLs: []string{srv.URL + "/client.json"},
-		Fetch: p, Log: slog.New(slog.NewTextHandler(&logs, nil))})
+	o := Options{PublicURL: "https://spaceman.example", ResourcePath: "/api/v1/mcp", MetadataURLs: []string{srv.URL + "/client.json"},
+		Fetch: p, Log: slog.New(slog.NewTextHandler(&logs, nil))}
+	for _, m := range mod {
+		m(&o)
+	}
+	svc, err := New(st, kr, nil, audit.NewWriter(kr), o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,14 +106,14 @@ func TestClientMetadataDocuments(t *testing.T) {
 			t.Parallel()
 			hits := 0
 			svc, id, _ := service(t, func(w http.ResponseWriter, r *http.Request) { hits++; c.serve(w, r) }, c.policy)
-			req, redirect, err := svc.Open(context.Background(), "192.0.2.1", query(id))
+			req, redirect, err := svc.Open(context.Background(), "usr_1", "192.0.2.1", query(id))
 			if c.ok {
 				if err != nil || req == nil || req.ClientID != id || redirect != "" {
 					t.Fatalf("%+v %q %v", req, redirect, err)
 				}
 				// A client that isn't listed is refused before anything is fetched.
 				before := hits
-				if _, _, err := svc.Open(context.Background(), "192.0.2.1", query(strings.Replace(id, "client.json", "evil.json", 1))); !errors.Is(err, apperr.ErrForbidden) || hits != before {
+				if _, _, err := svc.Open(context.Background(), "usr_1", "192.0.2.1", query(strings.Replace(id, "client.json", "evil.json", 1))); !errors.Is(err, apperr.ErrForbidden) || hits != before {
 					t.Fatalf("an unlisted client: %v, %d fetches", err, hits-before)
 				}
 				return
@@ -147,6 +154,56 @@ func TestStoreFailureIsLogged(t *testing.T) {
 	svc.ServeHTTP(rec, r)
 	if rec.Code < 500 || !strings.Contains(logs.String(), "level=ERROR") || strings.Contains(logs.String(), strings.Repeat("A", 43)) {
 		t.Fatalf("%d %s\nlog: %s", rec.Code, rec.Body, logs)
+	}
+}
+
+// tokenRequest posts to the token endpoint from an address.
+func tokenRequest(svc *Service, remote string, form url.Values) {
+	r := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.RemoteAddr = remote
+	svc.ServeHTTP(httptest.NewRecorder(), r)
+}
+
+// A refused request's client_id is logged only when it names a listed client: anything can be sent in that field.
+func TestRefusalLogsOnlyListedClientIDs(t *testing.T) {
+	t.Parallel()
+	svc, id, logs := service(t, nil, nil)
+	secret := "spacemanmcp_rt_" + strings.Repeat("B", 43)
+	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"x"}, "client_id": {secret}}
+	tokenRequest(svc, "192.0.2.1:1", form)
+	if s := logs.String(); !strings.Contains(s, "client_id=unlisted") || strings.Contains(s, secret) {
+		t.Fatalf("log: %s", s)
+	}
+	form.Set("client_id", id)
+	tokenRequest(svc, "192.0.2.1:1", form)
+	if !strings.Contains(logs.String(), id) {
+		t.Fatalf("a listed client is not named: %s", logs)
+	}
+}
+
+// The clean-up also forgets the failed client sign-ins that the library keeps in memory, which anyone can add to.
+func TestPurgeForgetsFailedSignIns(t *testing.T) {
+	t.Parallel()
+	clk := clock.NewFake(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+	svc, _, _ := service(t, nil, nil, func(o *Options) { o.Clock = clk })
+	// The library's table, which it doesn't export.
+	entries := func() int {
+		return reflect.ValueOf(svc.srv).Elem().FieldByName("backoffStore").Elem().FieldByName("m").Len()
+	}
+	for i := range 5 {
+		tokenRequest(svc, fmt.Sprintf("192.0.2.%d:1", i+1), url.Values{"grant_type": {"refresh_token"}, "refresh_token": {"x"},
+			"client_id": {"made-up"}, "client_secret": {"wrong"}})
+	}
+	if n := entries(); n != 10 {
+		t.Fatalf("%d entries", n)
+	}
+	clk.Advance(25 * time.Hour)
+	if err := Purge(context.Background(), svc.s, svc); err != nil {
+		t.Fatal(err)
+	}
+	if n := entries(); n != 0 {
+		t.Fatalf("%d entries after the clean-up", n)
 	}
 }
 

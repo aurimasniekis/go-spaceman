@@ -29326,7 +29326,7 @@
     },
     "/mcp-connections": {
       "get": {
-        "description": "Connections that can still be used, newest first. An administrator sees everybody's in list-all-tokens, by mcp_client_id, and ends one with revoke-any-token.",
+        "description": "Connections that can still be used, newest first. Needs a browser session. An administrator sees everybody's in list-all-tokens, by mcp_client_id, and ends one with revoke-any-token.",
         "operationId": "list-my-mcp-connections",
         "responses": {
           "200": {
@@ -29358,7 +29358,7 @@
     },
     "/mcp-connections/{connection_id}": {
       "delete": {
-        "description": "Its next call fails. It can only come back through a new approval.",
+        "description": "Its next call fails. It can only come back through a new approval. Needs a browser session.",
         "operationId": "end-my-mcp-connection",
         "parameters": [
           {

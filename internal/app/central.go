@@ -238,6 +238,8 @@ type Options struct {
 	// StoreReaders overrides the store's reader pool size (0 keeps the default, max(4, GOMAXPROCS)). Opening the store
 	// opens and checks every reader connection, which on a many-core host under the race detector takes seconds.
 	StoreReaders int
+	// StoreCommitFault sets store.Options.CommitFault (tests).
+	StoreCommitFault func() error
 	// MCPCatalog lets tests share the SpaceMan MCP catalog between centrals: it receives the function that builds the
 	// catalog and returns the catalog to use, so a test binary can build it once instead of once per central (the build
 	// marshals the whole API document, which takes seconds under the race detector). nil builds one per central.
@@ -262,7 +264,7 @@ func OpenCentral(ctx context.Context, cfg *config.Config, log *slog.Logger, o Op
 	}
 	m := metrics.New()
 	st, err := store.Open(ctx, store.Options{DataDir: cfg.DataDir, Logger: obs.Component(log, "store"), Clock: o.Clock, Metrics: m,
-		BusyTimeout: o.StoreBusyTimeout, Readers: o.StoreReaders, AllowNetworkFS: !cfg.IsProduction() && os.Getenv("SPACEMAN_ALLOW_NETWORK_FS") == "1"})
+		BusyTimeout: o.StoreBusyTimeout, Readers: o.StoreReaders, CommitFault: o.StoreCommitFault, AllowNetworkFS: !cfg.IsProduction() && os.Getenv("SPACEMAN_ALLOW_NETWORK_FS") == "1"})
 	if err != nil {
 		return nil, err
 	}
@@ -1217,7 +1219,7 @@ func (c *Central) housekeeping(ctx context.Context) {
 		if _, err := c.OIDC.PurgeStates(ctx); err != nil && ctx.Err() == nil {
 			c.Log.Warn("purge expired sign-in states", obs.Err(err))
 		}
-		if err := mcpoauth.Purge(ctx, c.Store); err != nil && ctx.Err() == nil {
+		if err := mcpoauth.Purge(ctx, c.Store, c.MCPOAuth); err != nil && ctx.Err() == nil {
 			c.Log.Warn("purge MCP OAuth records", obs.Err(err))
 		}
 		if _, err := c.Events.PurgeDeliveries(ctx); err != nil && ctx.Err() == nil {

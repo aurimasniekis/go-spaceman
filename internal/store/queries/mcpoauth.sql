@@ -25,10 +25,13 @@ UPDATE mcp_oauth_clients SET last_used_at = ? WHERE id = ?;
 -- name: CountLiveMCPOAuthRequests :one
 SELECT count(*) FROM mcp_oauth_requests WHERE expires_at > ?;
 
+-- name: CountUserMCPOAuthRequests :one
+SELECT count(*) FROM mcp_oauth_requests WHERE user_id = sqlc.arg(user_id) AND expires_at > sqlc.arg(now);
+
 -- name: PutMCPOAuthRequest :exec
 INSERT INTO mcp_oauth_requests (digest, client_id, client_name, client_uri, client_source, no_refresh, redirect_uri, state, code_challenge,
-  scopes, resource, created_at, expires_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+  scopes, resource, created_at, expires_at, user_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetMCPOAuthRequest :one
 SELECT * FROM mcp_oauth_requests WHERE digest = ?;

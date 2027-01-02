@@ -44,7 +44,9 @@ CREATE TABLE mcp_oauth_requests (
   scopes         TEXT NOT NULL,
   resource       TEXT NOT NULL,
   created_at     INTEGER NOT NULL,
-  expires_at     INTEGER NOT NULL
+  expires_at     INTEGER NOT NULL,
+  -- Who opened it: waiting requests are limited per user.
+  user_id        TEXT NOT NULL DEFAULT ''
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX ix_mcp_oauth_requests_expires ON mcp_oauth_requests (expires_at);
 
