@@ -46,6 +46,13 @@ type File struct {
 	HandedOverBy string    `json:"handed_over_by,omitempty" doc:"The run that handed it over. Left out for callers without queue:read (on a task) or inbox:read (on an inbox item)"`
 }
 
+// TakenBack is a hand-over that was ended. It names the file by its ID only: no name, no caption, not who took it back.
+type TakenBack struct {
+	TaskID       string    `json:"task_id" doc:"The task it had been handed over for"`
+	AttachmentID string    `json:"attachment_id"`
+	TakenBackAt  time.Time `json:"taken_back_at"`
+}
+
 // HideHandlers removes who handed the files over, for a caller without full read: run IDs are the space's business.
 func HideHandlers(files []*File) {
 	for _, f := range files {
@@ -252,6 +259,25 @@ func mayWorkerShare(ctx context.Context, tx *store.Tx, spaceID, runID string, t 
 		}
 	}
 	return apperr.New(apperr.CodeForbidden, "you can hand files over only for your own unfinished task or a task above it; ask control for any other")
+}
+
+// ByTask returns the files handed over for one task, oldest first, and those taken back, in the order they were. Neither
+// list is nil.
+func ByTask(ctx context.Context, q *db.Queries, spaceID, taskID string) ([]*File, []*TakenBack, error) {
+	rows, err := q.ListRequesterFileStates(ctx, db.ListRequesterFileStatesParams{SpaceID: spaceID, TaskID: taskID})
+	if err != nil {
+		return nil, nil, err
+	}
+	files, back := []*File{}, []*TakenBack{}
+	for _, r := range rows {
+		if r.TakenBackAt.Valid {
+			back = append(back, &TakenBack{TaskID: taskID, AttachmentID: r.AttachmentID, TakenBackAt: time.UnixMicro(r.TakenBackAt.Int64).UTC()})
+			continue
+		}
+		files = append(files, &File{AttachmentID: r.AttachmentID, TaskID: taskID, Name: r.Name, Size: r.Size, MIME: r.Mime,
+			SHA256: r.Sha256, Caption: r.Caption, HandedOverBy: r.HandedOverBy, HandedOverAt: time.UnixMicro(r.HandedOverAt).UTC()})
+	}
+	return files, back, nil
 }
 
 // ByTasks returns the files handed over for tasks of a space, oldest first, keyed by task ID, in one query.

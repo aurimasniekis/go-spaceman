@@ -3143,7 +3143,7 @@ export interface paths {
         };
         /**
          * Get an inbox item with its attachments
-         * @description An API token with inbox:read_own instead of inbox:read gets only an item it filed; any other is not found.
+         * @description requester_files and requester_files_taken_back are about the task the item is linked to now, and empty without one. An API token with inbox:read_own instead of inbox:read gets only an item it filed; any other is not found.
          */
         get: operations["get-inbox-item"];
         put?: never;
@@ -3165,7 +3165,7 @@ export interface paths {
         put?: never;
         /**
          * Change an inbox item's processing status
-         * @description Defer (until a time), reject, mark done or associate with existing work.
+         * @description Defer (until a time), reject, mark done or associate with existing work. The item keeps its link unless linked_kind and linked_id replace it or unlink removes it.
          */
         post: operations["set-inbox-status"];
         delete?: never;
@@ -4851,7 +4851,7 @@ export interface paths {
         post?: never;
         /**
          * Take back a file handed to the requester
-         * @description The file leaves the task's and its inbox items' requester_files, and API tokens with attachment:read_own can no longer read it. The attachment stays in the space, and what was downloaded stays downloaded. Only control can hand the same file over for the task again.
+         * @description The file leaves the task's and its inbox items' requester_files, the items list it in requester_files_taken_back, and API tokens with attachment:read_own can no longer read it. The attachment stays in the space, and what was downloaded stays downloaded. Only control can hand the same file over for the task again.
          */
         delete: operations["take-back-requester-file"];
         options?: never;
@@ -10360,8 +10360,10 @@ export interface components {
             payload_ref?: string;
             /** Format: date-time */
             received_at: string;
-            /** @description Files an agent handed to the requester, for the task this item is linked to now. Not the files the item was created with (attachments), and not in the list */
+            /** @description Files an agent handed to the requester, for the task this item is linked to now. Not the files the item was created with (attachments). Always present on one item, also empty; not in the list */
             requester_files?: components["schemas"]["RequesterfilesFile"][];
+            /** @description Files taken back from the requester, for the task this item is linked to now. A file handed over again leaves this list. Always present on one item, also empty; not in the list */
+            requester_files_taken_back?: components["schemas"]["RequesterfilesTakenBack"][];
             /** @description The authenticated source: a user, run, subscription or space ID */
             source_id?: string;
             /** @enum {string} */
@@ -13586,6 +13588,13 @@ export interface components {
             /** @description The task it was handed over for */
             task_id: string;
         };
+        RequesterfilesTakenBack: {
+            attachment_id: string;
+            /** Format: date-time */
+            taken_back_at: string;
+            /** @description The task it had been handed over for */
+            task_id: string;
+        };
         "Reset-passwordRequest": {
             /**
              * Format: uri
@@ -14086,6 +14095,8 @@ export interface components {
             reason?: string;
             /** @enum {string} */
             status: "new" | "in_progress" | "deferred" | "rejected" | "done";
+            /** @description Remove the item's link. Not together with linked_kind or linked_id */
+            unlink?: boolean;
         };
         "Set-node-capacityRequest": {
             /**

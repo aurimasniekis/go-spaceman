@@ -3,7 +3,9 @@ package xspace
 import (
 	"testing"
 
+	"github.com/aurimasniekis/go-spaceman/internal/inbox"
 	"github.com/aurimasniekis/go-spaceman/internal/outbox"
+	"github.com/aurimasniekis/go-spaceman/internal/store"
 )
 
 // SM-OBS-004: a cross-space request that moves the destination's inbox item publishes one status event per change:
@@ -53,5 +55,23 @@ func TestInboxStatusEvents(t *testing.T) {
 	ok(t)(f.svc.Decline(f.ctx, op, "spc_b", id, "no"))
 	if got := changes(item); len(got) != 1 || got[0] != "new>rejected " {
 		t.Fatalf("decline: %q", got)
+	}
+
+	// A link set in the destination stays when the request moves the item without naming a task.
+	id, item = incoming("And this?", Question)
+	it, err := f.s.R().GetInboxItem(f.ctx, item)
+	must(t, err)
+	must(t, f.s.W().TxNamed(f.ctx, "test.link", func(tx *store.Tx) error {
+		return f.svc.inbox.UpdateStatusTx(f.ctx, tx, it, inbox.StatusInput{Status: inbox.StatusInProgress, LinkedKind: "task", LinkedID: "tsk_own"})
+	}))
+	f.clk.Advance(1)
+	ok(t)(f.svc.Decline(f.ctx, op, "spc_b", id, "no"))
+	if got := changes(item); len(got) != 2 || got[1] != "in_progress>rejected tsk_own" {
+		t.Fatalf("decline of a linked item: %q", got)
+	}
+	it, err = f.s.R().GetInboxItem(f.ctx, item)
+	must(t, err)
+	if it.LinkedKind != "task" || it.LinkedID != "tsk_own" {
+		t.Fatalf("declined item %+v", it)
 	}
 }

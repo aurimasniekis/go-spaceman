@@ -11655,8 +11655,13 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      `requester_files` (migration 0103) holds the task, the attachment, the caption, who and when. An item shows the
      handed-over files of the task it is linked to now (`linked_kind = task`), the same rule `queue:read_own` uses:
      - *Linked after the hand-over:* the item shows the files from then on.
-     - *Linked to another task later, or unlinked:* it shows the new task's files and no longer the old one's. A caller
-       that changes an item's status without repeating its link clears the link, as before, and loses the files with it.
+     - *Linked to another task later, or unlinked:* it shows the new task's files and no longer the old one's. A status
+       change that names no link keeps the item's link, so its files stay (amended 2027-01-02: it cleared the link before,
+       and the item lost the files by being marked done). Naming `linked_kind` and `linked_id` replaces the link, and only
+       `unlink` removes it (API, `spaceman_inbox_set_status`, `spaceman inbox set-status --unlink`), refused together with
+       a link. This holds for every writer of a status, cross-space requests included, and the status event carries the
+       link the item has afterwards. Setting a link to a task still needs `queue:read`; keeping one does not. No migration:
+       links already cleared stay cleared.
      - *Items of several tokens on one task:* each of them sees all files of the task. Linking an item to a task already
        shows its filer the whole task (objective, result), so files for one requester only need a task of their own. The
        tool says so, and its answer and the audit event say how many items are linked.
@@ -11680,7 +11685,11 @@ Corrections to the first plan, and what a task needs beyond the decisions above.
      hand-over.
   5. **Reading.** `get-inbox-item`, `list-tasks` and `get-task` carry `requester_files` (attachment, task, name, size, type,
      SHA-256, caption, time), apart from `attachments`, the files the item or task was created with. `list-inbox` leaves
-     both out. The service polls its open items anyway, so there is **no event**; one can be added later.
+     both out. **Amended 2027-01-02:** an answer with one inbox item always has `requester_files`, also empty, and
+     `requester_files_taken_back` (task, attachment ID, time taken back) for the task the item is linked to now, so a
+     client can tell a take-back from a missing field. It names no file, caption or person, gives no access to content,
+     and an own-scoped token sees it for its own items. A file handed over again leaves it, and an entry goes with its
+     attachment. The service polls its open items anyway, so there is **no event**; one can be added later.
   6. **`attachment:read_own`**, a viewer permission for narrowed grants like `inbox:read_own`. With it, and without
      `attachment:read`, an API token gets metadata (`get-attachment`) and content of an attachment only while it is handed
      over for a task that an item this very token filed is linked to. One query decides, so everything else is the same 404:

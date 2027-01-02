@@ -68,6 +68,7 @@ type inboxStatusIn struct {
 	DeferHours int    `json:"defer_hours,omitempty" jsonschema:"required to defer: hours from now"`
 	LinkedKind string `json:"linked_kind,omitempty" jsonschema:"task, run or human_action"`
 	LinkedID   string `json:"linked_id,omitempty"`
+	Unlink     bool   `json:"unlink,omitempty" jsonschema:"remove the item's link; without it the link stays unless linked_kind and linked_id replace it"`
 	Version    int64  `json:"version,omitempty" jsonschema:"the version you read; when set, a concurrent change is refused"`
 }
 
@@ -135,7 +136,7 @@ func (r *Registry) registerInbox() {
 			}
 			return Ack(in.Select, inboxAck, it)
 		})
-	Add(r, "spaceman_inbox_set_status", "Change an inbox item's processing status (control only): mark it in progress, defer it, reject it, or mark it done and link the work. Returns the item's id, title, new status, link and version (view full: the whole item).",
+	Add(r, "spaceman_inbox_set_status", "Change an inbox item's processing status (control only): mark it in progress, defer it, reject it, or mark it done and link the work. The item keeps its link unless linked_kind and linked_id replace it or unlink removes it. Returns the item's id, title, new status, link and version (view full: the whole item).",
 		control, false, func(ctx context.Context, p *fleet.RunPrincipal, in inboxStatusIn) (any, error) {
 			v := in.Version
 			if v == 0 {
@@ -145,7 +146,7 @@ func (r *Registry) registerInbox() {
 				}
 				v = cur.Version
 			}
-			si := inbox.StatusInput{Status: in.Status, Reason: in.Reason, LinkedKind: in.LinkedKind, LinkedID: in.LinkedID}
+			si := inbox.StatusInput{Status: in.Status, Reason: in.Reason, LinkedKind: in.LinkedKind, LinkedID: in.LinkedID, Unlink: in.Unlink}
 			if in.DeferHours > 0 {
 				t := time.Now().Add(time.Duration(in.DeferHours) * time.Hour)
 				si.DeferUntil = &t
