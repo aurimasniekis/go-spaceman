@@ -276,7 +276,7 @@ API: `get-task`, `set-task-status` ([HTTP API](../api)).
 
 Take back a file handed to the requester of a task.
 
-Ends the hand-over of a file (requester_files in task get and inbox get): the requester no longer sees it. The attachment stays in the space, what was downloaded stays downloaded, and only control can hand the same file over for the task again.
+Ends the hand-over of a file (requester_files in task get and inbox get): the requester no longer sees it, and inbox get lists it in requester_files_taken_back. The attachment stays in the space, what was downloaded stays downloaded, and only control can hand the same file over for the task again.
 
 ```sh
 spaceman task take-back-file <task> <attachment> [flags]

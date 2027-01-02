@@ -506,6 +506,65 @@ func (q *Queries) ListItemsLinkedToTask(ctx context.Context, arg ListItemsLinked
 	return items, nil
 }
 
+const listRequesterFileStates = `-- name: ListRequesterFileStates :many
+SELECT f.attachment_id, f.caption, f.handed_over_by, f.handed_over_at, f.taken_back_at, a.name, a.size, a.mime, a.sha256
+FROM requester_files f JOIN attachments a ON a.id = f.attachment_id
+WHERE a.space_id = ?1 AND f.task_id = ?2
+ORDER BY coalesce(f.taken_back_at, f.handed_over_at), f.attachment_id
+`
+
+type ListRequesterFileStatesParams struct {
+	SpaceID string
+	TaskID  string
+}
+
+type ListRequesterFileStatesRow struct {
+	AttachmentID string
+	Caption      string
+	HandedOverBy string
+	HandedOverAt int64
+	TakenBackAt  sql.NullInt64
+	Name         string
+	Size         int64
+	Mime         string
+	Sha256       string
+}
+
+// Every hand-over of one task, those taken back too, in one statement: a file is read as handed over or as taken back,
+// never both.
+func (q *Queries) ListRequesterFileStates(ctx context.Context, arg ListRequesterFileStatesParams) ([]ListRequesterFileStatesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listRequesterFileStates, arg.SpaceID, arg.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRequesterFileStatesRow{}
+	for rows.Next() {
+		var i ListRequesterFileStatesRow
+		if err := rows.Scan(
+			&i.AttachmentID,
+			&i.Caption,
+			&i.HandedOverBy,
+			&i.HandedOverAt,
+			&i.TakenBackAt,
+			&i.Name,
+			&i.Size,
+			&i.Mime,
+			&i.Sha256,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRequesterFiles = `-- name: ListRequesterFiles :many
 SELECT f.task_id, f.attachment_id, f.caption, f.handed_over_by, f.handed_over_at, a.name, a.size, a.mime, a.sha256
 FROM requester_files f JOIN attachments a ON a.id = f.attachment_id

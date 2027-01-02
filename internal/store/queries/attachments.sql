@@ -58,6 +58,14 @@ FROM requester_files f JOIN attachments a ON a.id = f.attachment_id
 WHERE a.space_id = sqlc.arg(space_id) AND f.task_id IN (sqlc.slice(task_ids)) AND f.taken_back_at IS NULL
 ORDER BY f.handed_over_at, f.attachment_id;
 
+-- Every hand-over of one task, those taken back too, in one statement: a file is read as handed over or as taken back,
+-- never both.
+-- name: ListRequesterFileStates :many
+SELECT f.attachment_id, f.caption, f.handed_over_by, f.handed_over_at, f.taken_back_at, a.name, a.size, a.mime, a.sha256
+FROM requester_files f JOIN attachments a ON a.id = f.attachment_id
+WHERE a.space_id = sqlc.arg(space_id) AND f.task_id = sqlc.arg(task_id)
+ORDER BY coalesce(f.taken_back_at, f.handed_over_at), f.attachment_id;
+
 -- name: GetRequesterFile :one
 SELECT * FROM requester_files WHERE task_id = ? AND attachment_id = ?;
 

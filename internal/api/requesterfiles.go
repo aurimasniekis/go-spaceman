@@ -70,7 +70,8 @@ func RegisterRequesterFiles(svc *requesterfiles.Service) func(api huma.API, d *D
 		huma.Register(api, huma.Operation{OperationID: "take-back-requester-file", Method: http.MethodDelete,
 			Path:    "/spaces/{space_id}/tasks/{task_id}/requester-files/{attachment_id}",
 			Summary: "Take back a file handed to the requester",
-			Description: "The file leaves the task's and its inbox items' requester_files, and API tokens with attachment:read_own can no longer read it. " +
+			Description: "The file leaves the task's and its inbox items' requester_files, the items list it in requester_files_taken_back, " +
+				"and API tokens with attachment:read_own can no longer read it. " +
 				"The attachment stays in the space, and what was downloaded stays downloaded. Only control can hand the same file over for the task again.",
 			Tags: []string{"queue"}},
 			func(ctx context.Context, in *struct {

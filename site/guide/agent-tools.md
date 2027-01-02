@@ -265,5 +265,9 @@ Control takes a file back with **`spaceman_requester_file_take_back`**. A person
 keeps what was already downloaded. After that only control can hand the same file over for the task again;
 uploading the same content anew makes no difference while the file that was taken back exists. The audit log records `attachment.handed_over` and `attachment.taken_back`.
 
+The inbox item tells the requester about it: `requester_files_taken_back` holds the attachment ID, task and time, and no
+name or caption. Marking an item done, or any other status change, keeps its link to the task and so its files. Only
+naming another link, or `unlink`, changes that.
+
 A handed-over file stays at least 30 days, whatever shorter attachment retention the space has. The requester's token needs
 `attachment:read_own` to read it ([narrowed grants](/operators/access#narrowed-grants-and-own-item-reads)).

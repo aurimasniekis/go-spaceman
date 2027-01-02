@@ -128,6 +128,18 @@ func TestCLIAgainstCentral(t *testing.T) {
 		t.Fatalf("body file %v", it)
 	}
 	e.ok(t, "inbox", "get", "--space", "payments", str(item, "id"))
+	// A status change keeps the item's link; --unlink removes it, and is refused together with a link.
+	setStatus := func(args ...string) []string {
+		return append([]string{"inbox", "set-status", "--space", "payments", str(item, "id")}, args...)
+	}
+	e.ok(t, setStatus("done", "--linked-kind", "run", "--linked-id", "run_1")...)
+	if it := e.obj(t, setStatus("new")...); str(it, "linked_id") != "run_1" {
+		t.Fatalf("link not kept %v", it)
+	}
+	e.code(t, ExitAPI, setStatus("new", "--unlink", "--linked-kind", "run", "--linked-id", "run_2")...)
+	if it := e.obj(t, setStatus("done", "--unlink")...); str(it, "linked_id") != "" {
+		t.Fatalf("not unlinked %v", it)
+	}
 
 	// Queue.
 	t1 := e.obj(t, "task", "create", "--space", "payments", "--title", "first")

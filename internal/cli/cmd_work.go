@@ -39,7 +39,8 @@ func (a *App) inboxCmd() *cobra.Command {
 			scoped: true, args: pos("item"), bodyArgs: []string{"status"},
 			form: func(f *form) {
 				f.str("reason", "reason", "reason").str("defer-until", "defer_until", "with deferred: RFC 3339 time to bring it back").
-					str("linked-kind", "linked_kind", "kind of a linked object").str("linked-id", "linked_id", "ID of a linked object")
+					str("linked-kind", "linked_kind", "kind of a linked object").str("linked-id", "linked_id", "ID of a linked object").
+					boolean("unlink", "unlink", "remove the item's link (without it the link stays unless --linked-kind and --linked-id replace it)")
 			}}),
 	)
 }
@@ -104,8 +105,8 @@ func (a *App) taskCmd() *cobra.Command {
 		a.cmd(opts{use: "next", short: "The task the queue would start next, and why", op: "queue-next", scoped: true}),
 		a.cmd(opts{use: "take-back-file", short: "Take back a file handed to the requester of a task", op: "take-back-requester-file", scoped: true,
 			args: pos("task", "attachment"), done: "File taken back.",
-			long: "Ends the hand-over of a file (requester_files in task get and inbox get): the requester no longer sees it. The attachment stays in " +
-				"the space, what was downloaded stays downloaded, and only control can hand the same file over for the task again.",
+			long: "Ends the hand-over of a file (requester_files in task get and inbox get): the requester no longer sees it, and inbox get lists it " +
+				"in requester_files_taken_back. The attachment stays in the space, what was downloaded stays downloaded, and only control can hand the same file over for the task again.",
 			example: "spaceman task take-back-file --space payments tsk_01… att_01…"}),
 	)
 }
