@@ -236,6 +236,7 @@ describe('image viewer with an attachments host (Mini App)', () => {
       resolver: (s) => resolvers.get(s) ?? resolvers.set(s, (i) => `blob:preview/${i}`).get(s)!,
       load: vi.fn(load),
       refOf: (u) => (u.startsWith('blob:preview/') ? { spaceId: 'spc_1', id: u.slice('blob:preview/'.length) } : undefined),
+      content: vi.fn(async () => new Response('')),
       download: vi.fn(async () => {}),
       watch: () => () => {},
     }

@@ -42,7 +42,8 @@ if (scriptSrcs(readFileSync(join(dist, 'index.html'), 'utf8')).some((u) => !same
 // The terminal's WebAssembly module is a hashed asset, fetched under the CSP's connect-src 'self' (ADR-0076).
 if (!readdirSync(join(dist, 'assets')).some((f) => /^ghostty-vt-.*\.wasm$/.test(f))) bad.push(`${dist}/assets: no ghostty-vt-*.wasm`)
 
-// Eager code: what index.html loads, and what the shared Markdown renderer's chunk (MarkdownView) imports statically.
+// Eager code: what index.html loads, and what the shared Markdown renderer's chunk (MarkdownView, which the file viewer
+// MarkdownViewer shares and may name) imports statically.
 // Mermaid and the highlighter must stay out of both: they load only for bodies that have a diagram or a code block.
 const assets = join(dist, 'assets')
 const read = (f) => readFileSync(join(assets, f), 'utf8')
@@ -60,7 +61,7 @@ const closure = (roots) => {
 }
 const files = readdirSync(assets).filter((f) => f.endsWith('.js'))
 const eager = closure([...readFileSync(join(dist, 'index.html'), 'utf8').matchAll(/assets\/([\w.-]+\.js)/g)].map((m) => m[1]))
-const viewRoots = files.filter((f) => /^MarkdownView-.*\.js$/.test(f))
+const viewRoots = files.filter((f) => /^MarkdownView(er)?-.*\.js$/.test(f))
 if (!viewRoots.length) bad.push(`${assets}: no MarkdownView-*.js chunk`)
 const view = closure(viewRoots)
 const LAZY = { mermaid: /suppressErrorRendering/, 'the code highlighter': /th-code--|th-token th-/ }

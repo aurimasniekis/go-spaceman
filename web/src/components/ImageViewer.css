@@ -66,6 +66,25 @@
   cursor: zoom-in;
 }
 
+/* The Markdown viewer's document takes what the name and the download leave, and scrolls. */
+.sm-viewer-document {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.sm-viewer-document .sm-markdown :is(h1, h2, h3, h4, h5, h6) {
+  scroll-margin-top: var(--mantine-spacing-xs);
+}
+
+.sm-open-document {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  border-radius: var(--mantine-radius-sm);
+}
+
 .sm-markdown img[role='button'] {
   cursor: zoom-in;
 }

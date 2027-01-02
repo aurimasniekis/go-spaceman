@@ -12,6 +12,8 @@ export interface AttachmentsHost {
   load(spaceId: string, id: string): Promise<string | null>
   /** The attachment a URL the resolver produced stands for. */
   refOf(url: string): { spaceId: string; id: string } | undefined
+  /** Requests an attachment's content (for the Markdown viewer, which reads it as text). */
+  content(spaceId: string, id: string, signal?: AbortSignal): Promise<Response>
   /** Saves an attachment to the device. */
   download(spaceId: string, id: string, name: string): Promise<void>
   /** Wires a rendered body's images and links; returns the cleanup. */
