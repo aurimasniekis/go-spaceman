@@ -85,6 +85,18 @@ image that is a link stays a link.
 
 In the Telegram Mini App there is no **Open in new tab**, and **Download** uses a one-time link.
 
+An attached Markdown file (`.md` or `.markdown`, with text in it) opens rendered, like a text in SpaceMan: select **Open**
+on its card, wherever attachments are listed. A link in a text opens it too when the link's text is the file's name,
+such as `[proposal.md](spaceman://attachment/…)`; a link with other text downloads the file.
+
+- Tables, code, Mermaid diagrams and attached images show as they do in an inbox item. A table of contents and footnotes
+  scroll inside the viewer.
+- **Download** is below the document and stays on the card.
+- Files over 512 KB are only offered as a download.
+- **Escape**, the close button or a click outside closes it. On a narrow screen it fills the screen.
+
+It works in the Telegram Mini App too.
+
 Ways to upload:
 
 - In the web UI, paste, drop or attach a file in the text editor.

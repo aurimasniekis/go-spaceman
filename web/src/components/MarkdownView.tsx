@@ -3,7 +3,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useAttachmentsHost } from '@/components/attachmentsHost'
 import { ImageViewer, type ViewerImage } from '@/components/ImageViewer'
-import { type AttachmentResolver, type DiagramPlan, MARKDOWN_LIMITS, planDiagrams, renderMarkdown } from '@/lib/markdown'
+import { MarkdownViewer, type ViewerDocument } from '@/components/MarkdownViewer'
+import { type AttachmentResolver, attachmentURL, type DiagramPlan, MARKDOWN_LIMITS, planDiagrams, renderMarkdown } from '@/lib/markdown'
+import { hasMarkdownName } from '@/lib/markdownFile'
 import { enhanceCode } from './markdown/enhance'
 import { MermaidDiagram } from './markdown/MermaidDiagram'
 import './composer/composer.css'
@@ -58,7 +60,8 @@ const CONTENT_ID = /\/attachments\/(att_[0-9a-z]{26})\/content$/
 /**
  * Displays untrusted Markdown, sanitized, with the space's attachments resolved (SM-ATT-003, SM-UI-005): GFM, heading
  * anchors and footnotes, highlighted code blocks with a copy button, Mermaid diagrams, and images that open in the image
- * viewer (one inside a link keeps its link). The highlighter and mermaid load lazily, only for bodies that need them.
+ * viewer (one inside a link keeps its link). A link to an attachment whose text is a Markdown file's name opens it in
+ * the Markdown viewer. The highlighter and mermaid load lazily, only for bodies that need them.
  */
 export function MarkdownView({ source, spaceId, resolveAttachment }: { source: string; spaceId: string; resolveAttachment?: AttachmentResolver }) {
   const idPrefix = useAnchorPrefix(source)
@@ -111,6 +114,41 @@ export function MarkdownView({ source, spaceId, resolveAttachment }: { source: s
     }
   }, [html, host, spaceId])
 
+  // A link to an attached Markdown file opens it rendered. The body only says so through the link's text; other links to
+  // attachments stay downloads, as does a click with a modifier.
+  const [linksDocuments, setLinksDocuments] = useState(false)
+  const [reading, setReading] = useState<ViewerDocument | null>(null)
+  useEffect(() => {
+    const root = ref.current
+    if (!root) return
+    const found = new Map<Element, ViewerDocument>()
+    for (const a of root.querySelectorAll('a')) {
+      const name = a.textContent?.trim() ?? ''
+      if (!spaceId || !hasMarkdownName(name)) continue
+      const href = a.getAttribute('href') ?? ''
+      const hosted = host?.refOf(href)
+      const id = hosted ? (hosted.spaceId === spaceId ? hosted.id : undefined) : CONTENT_ID.exec(href)?.[1]
+      if (!id || (!hosted && href !== attachmentURL(spaceId, id))) continue
+      a.setAttribute('aria-haspopup', 'dialog')
+      found.set(a, { spaceId, id, name })
+    }
+    if (found.size) setLinksDocuments(true)
+    setReading(null)
+    const onClick = (ev: MouseEvent) => {
+      const a = (ev.target as Element).closest('a')
+      const file = a && found.get(a)
+      if (!file || ev.button !== 0 || ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return
+      ev.preventDefault()
+      // The Mini App's host downloads on a click of the same element: it must not see this one.
+      ev.stopPropagation()
+      a.focus()
+      setReading(file)
+    }
+    // Capturing, so that it runs before the host's listener.
+    root.addEventListener('click', onClick, true)
+    return () => root.removeEventListener('click', onClick, true)
+  }, [html, host, spaceId])
+
   useEffect(() => {
     const root = ref.current
     if (!root) return
@@ -146,6 +184,7 @@ export function MarkdownView({ source, spaceId, resolveAttachment }: { source: s
       <Box ref={ref} className="sm-markdown" fz="md" dangerouslySetInnerHTML={inner} />
       {diagrams.map((d, i) => createPortal(<MermaidDiagram source={d.source} plan={d.plan} />, d.el, `${i}`))}
       {images.length > 0 && <ImageViewer images={images} index={viewing} onIndex={setViewing} onClose={() => setViewing(null)} />}
+      {linksDocuments && <MarkdownViewer file={reading} onClose={() => setReading(null)} />}
     </>
   )
 }

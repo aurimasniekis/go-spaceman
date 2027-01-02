@@ -17,6 +17,7 @@ export function createAttachmentsHost(blobs: AttachmentBlobs = new AttachmentBlo
     resolver: (spaceId) => blobs.resolver(spaceId),
     load: (spaceId, id) => blobs.load({ spaceId, id }),
     refOf: (url) => blobs.refOf(url),
+    content: (spaceId, id, signal) => blobs.content({ spaceId, id }, signal),
     download: (spaceId, id, name) => downloadAttachment({ spaceId, id }, name),
     watch(root) {
       const waiting = new Map<Element, { ref: ReturnType<typeof refOf>; cb: (u: string | null) => void }>()
