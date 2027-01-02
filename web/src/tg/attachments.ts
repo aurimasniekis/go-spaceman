@@ -99,6 +99,14 @@ export class AttachmentBlobs {
     })
   }
 
+  /** An attachment's content response, for a reader of its own (not queued or cached, unlike images). */
+  async content(ref: AttachmentRef, signal?: AbortSignal): Promise<Response> {
+    const url = `${API_PREFIX}/spaces/${encodeURIComponent(ref.spaceId)}/attachments/${encodeURIComponent(ref.id)}/content`
+    const res = await this.doFetch(url, miniAppFetchInit({ signal }))
+    if (res.status === 401) await endMiniAppSession(res.clone())
+    return res
+  }
+
   /** Withdraws a request that has not started (the image left the viewport). A started fetch finishes. */
   cancel(ref: AttachmentRef, waiter?: (url: string | null) => void) {
     const e = this.entries.get(`${ref.spaceId}/${ref.id}`)

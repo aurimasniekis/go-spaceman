@@ -32,11 +32,25 @@ window.addEventListener(
   true,
 )
 
+/** Escape closes this viewer while it is the topmost open one, and nothing underneath it. */
+export function useViewerEscape(open: boolean, close: () => void) {
+  const latest = useRef(close)
+  latest.current = close
+  useEffect(() => {
+    if (!open) return
+    const onEscape = () => latest.current()
+    openViewers.push(onEscape)
+    return () => {
+      openViewers.splice(openViewers.indexOf(onEscape), 1)
+    }
+  }, [open])
+}
+
 /**
  * What had the focus can be gone when the viewer closes (the text rendered again, or its view left): the focus then goes
  * to the nearest element around it that is still there (the text, or the drawer), never to the page behind.
  */
-function useFocusFallback(open: boolean) {
+export function useFocusFallback(open: boolean) {
   useEffect(() => {
     if (!open) return
     const opener = document.activeElement
@@ -88,18 +102,10 @@ export function ImageViewer({ images, index, onIndex, onClose }: { images: Viewe
     reset()
     onClose()
   }
-  const latest = useRef({ close, step })
-  latest.current = { close, step }
+  const latest = useRef({ step })
+  latest.current = { step }
   useFocusFallback(open)
-
-  useEffect(() => {
-    if (!open) return
-    const onEscape = () => latest.current.close()
-    openViewers.push(onEscape)
-    return () => {
-      openViewers.splice(openViewers.indexOf(onEscape), 1)
-    }
-  }, [open])
+  useViewerEscape(open, close)
 
   useEffect(() => {
     if (!open || !many) return
