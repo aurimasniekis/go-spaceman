@@ -86,7 +86,7 @@ describe('Markdown viewer from an attachment list', () => {
     wrap(<AttachmentList spaceId="spc_1" list={[att('a', 'a.md')]} />)
     open('a.md')
     await dialog('a.md')
-    expect(screen.getByLabelText('Loading document')).toBeInTheDocument()
+    expect(screen.getByRole('status', { name: 'Loading document' })).toBeInTheDocument()
   })
 
   it('closes only itself on Escape inside a drawer and returns the focus', async () => {
