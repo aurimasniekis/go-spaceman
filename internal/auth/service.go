@@ -411,6 +411,10 @@ func (svc *Service) RemoveDomainGrants(ctx context.Context, tx *store.Tx, domain
 	if domain == "" || domain == "*" {
 		return apperr.New(apperr.CodeInvalid, "only a space's grants can be removed this way")
 	}
+	connections, err := tx.Q.ListMCPConnectionsInDomain(ctx, domain)
+	if err != nil {
+		return err
+	}
 	n, err := tx.Q.DeleteRoleGrantsByDomain(ctx, domain)
 	if err != nil {
 		return err
@@ -418,7 +422,8 @@ func (svc *Service) RemoveDomainGrants(ctx context.Context, tx *store.Tx, domain
 	if n > 0 {
 		svc.reloadAfterCommit(ctx, tx)
 	}
-	return nil
+	// An MCP connection without any space left can do nothing (ADR-0135).
+	return svc.endEmptyConnections(ctx, tx, connections)
 }
 
 // reloadAfterCommit refreshes the authorization engine once tx commits, so grant changes apply to the next request,

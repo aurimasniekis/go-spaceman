@@ -131,6 +131,9 @@ const endpointInstructions = "SpaceMan's administrative API as tools, acting wit
 func (e *Endpoint) server(p *auth.Principal, grants []authz.Grant) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "spaceman", Version: buildinfo.Get().Version}, &mcp.ServerOptions{Instructions: endpointInstructions})
 	for _, tl := range e.EndpointTools(grants) {
+		if p.MCPClientID != "" && tl.Name == "create_attachment_upload" {
+			continue // refused for a client connected with OAuth (ADR-0135)
+		}
 		desc := tl.Description
 		var destructive *bool
 		if tl.ApprovalRequired() {

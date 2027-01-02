@@ -85,6 +85,7 @@ type ApiToken struct {
 	RevokedAt     sql.NullInt64
 	RevokedBy     sql.NullString
 	Purpose       string
+	McpClientID   string
 }
 
 type Approval struct {
@@ -1017,6 +1018,72 @@ type McpGrant struct {
 	ToolsJson string
 	CreatedAt int64
 	CreatedBy string
+}
+
+type McpOauthClient struct {
+	ID                 string
+	Name               string
+	Uri                string
+	RedirectUris       string
+	Scopes             string
+	NoRefresh          int64
+	CreatedAt          int64
+	LastUsedAt         sql.NullInt64
+	AuthMethod         string
+	SecretDigest       []byte
+	OldSecretDigest    []byte
+	OldSecretExpiresAt sql.NullInt64
+}
+
+type McpOauthCode struct {
+	Digest        []byte
+	GrantID       string
+	ClientID      string
+	RedirectUri   string
+	CodeChallenge string
+	CreatedAt     int64
+	ExpiresAt     int64
+	UsedAt        sql.NullInt64
+}
+
+type McpOauthGrant struct {
+	ID         string
+	ClientID   string
+	ClientName string
+	UserID     string
+	Resource   string
+	Scopes     string
+	NoRefresh  int64
+	CreatedAt  int64
+	ExpiresAt  sql.NullInt64
+	RevokedAt  sql.NullInt64
+}
+
+type McpOauthRequest struct {
+	Digest        []byte
+	ClientID      string
+	ClientName    string
+	ClientUri     string
+	ClientSource  string
+	NoRefresh     int64
+	RedirectUri   string
+	State         string
+	CodeChallenge string
+	Scopes        string
+	Resource      string
+	CreatedAt     int64
+	ExpiresAt     int64
+	UserID        string
+}
+
+type McpOauthToken struct {
+	Digest    []byte
+	ID        string
+	Kind      string
+	GrantID   string
+	CreatedAt int64
+	ExpiresAt int64
+	UsedAt    sql.NullInt64
 }
 
 type McpServer struct {

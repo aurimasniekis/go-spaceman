@@ -629,6 +629,48 @@
         ],
         "type": "object"
       },
+      "Approve-mcp-authorizationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/Approve-mcp-authorizationRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "expires_in_days": {
+            "description": "When the connection ends, whatever the client does. 90 when absent",
+            "enum": [
+              30,
+              90,
+              366
+            ],
+            "format": "int64",
+            "type": "integer"
+          },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/AuthTokenGrantInput"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "type": "array"
+          },
+          "handle": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "handle",
+          "grants"
+        ],
+        "type": "object"
+      },
       "Assign-human-actionRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1597,6 +1639,9 @@
           "last_used_ip": {
             "type": "string"
           },
+          "mcp_client_id": {
+            "type": "string"
+          },
           "name": {
             "type": "string"
           },
@@ -2271,6 +2316,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "mcp_connections_ended": {
+            "format": "int64",
+            "type": "integer"
+          },
           "open_human_actions": {
             "format": "int64",
             "type": "integer"
@@ -2334,6 +2383,7 @@
           "subscriptions_reset",
           "relocations_ended",
           "webhook_sources_disabled",
+          "mcp_connections_ended",
           "approvals_revoked",
           "pending_approvals",
           "open_human_actions",
@@ -3967,6 +4017,29 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "Deny-mcp-authorizationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/Deny-mcp-authorizationRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "handle": {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "handle"
+        ],
         "type": "object"
       },
       "Diff-prompt-versionsResponse": {
@@ -14209,6 +14282,30 @@
         ],
         "type": "object"
       },
+      "List-my-mcp-connectionsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/List-my-mcp-connectionsResponse.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MCPConnection"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "List-nodesResponse": {
         "additionalProperties": false,
         "properties": {
@@ -14762,6 +14859,170 @@
         },
         "required": [
           "provider_logout_url"
+        ],
+        "type": "object"
+      },
+      "MCPAuthorization": {
+        "additionalProperties": false,
+        "properties": {
+          "by_hand": {
+            "description": "An administrator entered this client in the configuration",
+            "type": "boolean"
+          },
+          "client_host": {
+            "description": "The host that vouches for the client: show it first. Absent for a client entered by hand",
+            "type": "string"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "client_name": {
+            "description": "What the client calls itself. Plain text from outside unless by_hand",
+            "type": "string"
+          },
+          "client_uri": {
+            "description": "The client's own home page. Text from outside: do not link it unchecked",
+            "type": "string"
+          },
+          "default_expires_in_days": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "expires_at": {
+            "description": "When the request can no longer be answered",
+            "format": "date-time",
+            "type": "string"
+          },
+          "expires_in_days": {
+            "description": "The lives a connection can have",
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "handle": {
+            "description": "Names the request in approve and deny. A secret: keep it out of addresses and logs",
+            "type": "string"
+          },
+          "local_redirect": {
+            "description": "The answer goes to a program on the user's own computer, which could be any program there",
+            "type": "boolean"
+          },
+          "max_role": {
+            "description": "The most the client asked for: viewer (read only) or operator",
+            "enum": [
+              "viewer",
+              "operator"
+            ],
+            "type": "string"
+          },
+          "redirect_host": {
+            "description": "Where the answer goes",
+            "type": "string"
+          },
+          "redirect_uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "handle",
+          "client_id",
+          "client_name",
+          "by_hand",
+          "redirect_uri",
+          "redirect_host",
+          "local_redirect",
+          "max_role",
+          "expires_in_days",
+          "default_expires_in_days",
+          "expires_at"
+        ],
+        "type": "object"
+      },
+      "MCPAuthorizationAnswered": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/MCPAuthorizationAnswered.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "redirect_url": {
+            "description": "Send the browser here at once. Holds a one-time code after an approval: do not show, store or log it",
+            "type": "string"
+          }
+        },
+        "required": [
+          "redirect_url"
+        ],
+        "type": "object"
+      },
+      "MCPAuthorizationOpened": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/MCPAuthorizationOpened.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "redirect_url": {
+            "description": "The client made a mistake: send the browser here instead of asking. Exactly one of request and redirect_url is set",
+            "type": "string"
+          },
+          "request": {
+            "$ref": "#/components/schemas/MCPAuthorization"
+          }
+        },
+        "type": "object"
+      },
+      "MCPConnection": {
+        "additionalProperties": false,
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "client_name": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/AuthzGrant"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "The ID of the connection's row among the API tokens (the audit and approvals name it)",
+            "type": "string"
+          },
+          "last_used_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "client_id",
+          "client_name",
+          "grants",
+          "created_at",
+          "expires_at"
         ],
         "type": "object"
       },
@@ -16106,6 +16367,30 @@
           "would_provision",
           "mapped_grants",
           "manual_grants"
+        ],
+        "type": "object"
+      },
+      "Open-mcp-authorizationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "$schema": {
+            "description": "A URL to the JSON Schema for this object.",
+            "examples": [
+              "/api/v1/schemas/Open-mcp-authorizationRequest.json"
+            ],
+            "format": "uri",
+            "readOnly": true,
+            "type": "string"
+          },
+          "query": {
+            "description": "The page's query string, unchanged",
+            "maxLength": 8192,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
         ],
         "type": "object"
       },
@@ -28943,6 +29228,200 @@
         "summary": "Every limit: unit, bounds, installation default source, enforcement point and what lowering it does",
         "tags": [
           "limits"
+        ]
+      }
+    },
+    "/mcp-authorizations": {
+      "post": {
+        "description": "The consent page sends the query string its address was opened with. The answer is the request to show, or where to send the browser when the client made a mistake. Any other refusal is an error to show: never send the browser to the client then. The request can be answered for 10 minutes; opening it again is harmless. Needs a browser session.",
+        "operationId": "open-mcp-authorization",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Open-mcp-authorizationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MCPAuthorizationOpened"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Check an MCP client's request for access",
+        "tags": [
+          "mcp-connections"
+        ]
+      }
+    },
+    "/mcp-authorizations/approve": {
+      "post": {
+        "description": "Each grant is viewer, or operator when the client asked for it (max_role), in one space, and may be narrowed to some permissions like an API token's. It must be within your own grants; admin and \"*\" are refused. The client acts for you with them, only through the MCP endpoint, and loses anything you lose. Needs a browser session with a recent sign-in and second factor.",
+        "operationId": "approve-mcp-authorization",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Approve-mcp-authorizationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MCPAuthorizationAnswered"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Connect an MCP client",
+        "tags": [
+          "mcp-connections"
+        ]
+      }
+    },
+    "/mcp-authorizations/deny": {
+      "post": {
+        "description": "The browser goes back to the client, which learns that access was denied. Needs a browser session.",
+        "operationId": "deny-mcp-authorization",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Deny-mcp-authorizationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MCPAuthorizationAnswered"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Refuse an MCP client's request",
+        "tags": [
+          "mcp-connections"
+        ]
+      }
+    },
+    "/mcp-connections": {
+      "get": {
+        "description": "Connections that can still be used, newest first. Needs a browser session. An administrator sees everybody's in list-all-tokens, by mcp_client_id, and ends one with revoke-any-token.",
+        "operationId": "list-my-mcp-connections",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/List-my-mcp-connectionsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Your connected MCP clients",
+        "tags": [
+          "mcp-connections"
+        ]
+      }
+    },
+    "/mcp-connections/{connection_id}": {
+      "delete": {
+        "description": "Its next call fails. It can only come back through a new approval. Needs a browser session.",
+        "operationId": "end-my-mcp-connection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "pattern": "^atk_[0-9a-z]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Disconnect an MCP client",
+        "tags": [
+          "mcp-connections"
         ]
       }
     },

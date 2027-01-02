@@ -2,6 +2,16 @@ github.com/antithesishq/antithesis-sdk-go v0.8.0-default-no-op h1:1BOWQJweNyvZMl
 github.com/antithesishq/antithesis-sdk-go v0.8.0-default-no-op/go.mod h1:FQyySiasQQM8735Ddel3MRojmy4dA1IqCeyJ5jmPMbI=
 github.com/aurimasniekis/go-pulse v0.1.7 h1:mVJ+DVFiD/4EHhWTb1Q9cugfuf0C8FIuGBlYemLGSjs=
 github.com/aurimasniekis/go-pulse v0.1.7/go.mod h1:B9lRZ9CzkgJXvUl5cO6UHeNBPCzU2skG4EZXRLNyMWg=
+github.com/aurimasniekis/go-x/auth/oauth v0.7.2 h1:800DIHOZfr9TjKCLng94CUDNGYM1kapyg+R377TXSLk=
+github.com/aurimasniekis/go-x/auth/oauth v0.7.2/go.mod h1:2zkHM54MFJKm20GjvYFBHJIJhLAXv3EAVyrLLaIQ+sA=
+github.com/aurimasniekis/go-x/auth/token v0.8.0 h1:4sCeTKUkvuRGwLbBShOyEfoO6Y0G3/qNmNzqKRIIH8A=
+github.com/aurimasniekis/go-x/auth/token v0.8.0/go.mod h1:4UCKoezkUOmjd7E2BAn7p88db5+br/xCD1zxpRhuxNM=
+github.com/aurimasniekis/go-x/netpolicy v0.3.2 h1:zylQ+nZ65USdnKx39jCNPZm2cQpF34XUM8mRmdaNxhQ=
+github.com/aurimasniekis/go-x/netpolicy v0.3.2/go.mod h1:f/ocE4rRGdmg6OxsrIHOAuC883PJt46qpDqPT63hRVo=
+github.com/aurimasniekis/go-x/ratelimit v0.3.0 h1:fak/OCbh7EwCtMWRGPR0TqDlIo131fOOKsMDLZQVMsA=
+github.com/aurimasniekis/go-x/ratelimit v0.3.0/go.mod h1:pv8B5K7Ppig/3wzifPX0polK5N6Q85W8I2rrzMxZsKw=
+github.com/aurimasniekis/go-x/ulid v0.3.0 h1:hSEjGXZudPB0/HEwufEMtfFFecrnSivKnp/f3HF79MU=
+github.com/aurimasniekis/go-x/ulid v0.3.0/go.mod h1:H4cYmZBfLasMW2SiXcs8coroj5xrpennzc1MJ+sKqGg=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
 github.com/bmatcuk/doublestar/v4 v4.6.1 h1:FH9SifrbvJhnlQpztAx++wlkk70QBf0iBWDwNy7PA4I=

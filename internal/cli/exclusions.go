@@ -31,8 +31,13 @@ var Excluded = map[string]string{ //nolint:gosec // G101 false positive: operati
 		"to a Mini App session (ADR-0083)",
 	"create-attachment-upload": "a one-time upload URL for a client that can't send the file itself, such as an MCP client (ADR-0134); " +
 		"`spaceman attachment upload` sends it",
-	"get-inquiry-review":    "the review of an inquiry's answer (ADR-0130): only a person signed in to the web UI may see it, and API tokens are refused",
-	"decide-inquiry-review": "the review of an inquiry's answer (ADR-0130): only a person signed in to the web UI may decide it, and API tokens are refused",
+	"get-inquiry-review":        "the review of an inquiry's answer (ADR-0130): only a person signed in to the web UI may see it, and API tokens are refused",
+	"decide-inquiry-review":     "the review of an inquiry's answer (ADR-0130): only a person signed in to the web UI may decide it, and API tokens are refused",
+	"open-mcp-authorization":    "the consent page of an MCP client (ADR-0135): only a person signed in to the web UI may use it, and API tokens are refused",
+	"approve-mcp-authorization": "the consent page of an MCP client (ADR-0135): only a person signed in to the web UI may use it, and API tokens are refused",
+	"deny-mcp-authorization":    "the consent page of an MCP client (ADR-0135): only a person signed in to the web UI may use it, and API tokens are refused",
+	"list-my-mcp-connections":   "a person's connected MCP clients (ADR-0135), shown where they are connected, in the web UI; an administrator sees all with `spaceman token list --all-users`",
+	"end-my-mcp-connection":     "ends a connection from the web UI (ADR-0135); `spaceman token revoke` with the connection's ID does the same",
 	"get-my-telegram-link-prefs": "a Telegram link's own notification preferences: served only on the Mini App host, to that link's " +
 		"Mini App session (ADR-0083 amendment TG-10-4)",
 	"set-my-telegram-link-prefs": "a Telegram link's own notification preferences: served only on the Mini App host, to that link's " +

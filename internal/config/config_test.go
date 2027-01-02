@@ -450,6 +450,45 @@ func TestWebhooksPublicBaseURL(t *testing.T) {
 	}
 }
 
+// ADR-0135: OAuth for MCP clients is off by default, and its client lists are checked either way.
+func TestMCPOAuth(t *testing.T) {
+	load := func(s string) (*Config, error) { return Load(writeFile(t, s), nil) }
+	cfg, err := load("public_url: https://spaceman.example.com\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MCP.OAuth.Enabled || len(cfg.MCP.OAuth.ClientMetadataURLs) != 4 || len(cfg.MCP.OAuth.Clients) != 0 {
+		t.Fatalf("defaults %+v", cfg.MCP.OAuth)
+	}
+	const on = "public_url: https://spaceman.example.com\nmcp: {oauth: {enabled: true, "
+	cfg, err = load(on + "client_metadata_urls: [], clients: [{id: my-app, name: My app, redirect_uris: ['https://app.example/cb', 'http://localhost:1/cb']}]}}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.MCP.OAuth.ClientMetadataURLs) != 0 || cfg.MCP.OAuth.Clients[0].ID != "my-app" {
+		t.Fatalf("clients %+v", cfg.MCP.OAuth)
+	}
+	client := func(s string) string { return on + "clients: [{" + s + "}]}}\n" }
+	for name, bad := range map[string]string{
+		"no client":               on + "client_metadata_urls: []}}\n",
+		"http address":            strings.Replace(on, "https:", "http:", 1) + "}}\n",
+		"address with a path":     strings.Replace(on, ".com", ".com/x", 1) + "}}\n",
+		"http document":           on + "client_metadata_urls: ['http://app.example/client.json']}}\n",
+		"document without a path": on + "client_metadata_urls: ['https://app.example']}}\n",
+		"document twice":          on + "client_metadata_urls: ['https://app.example/c', 'https://app.example/c']}}\n",
+		"a URL as an ID":          client("id: 'https://app.example/c', name: A, redirect_uris: ['https://app.example/cb']"),
+		"no name":                 client("id: a, redirect_uris: ['https://app.example/cb']"),
+		"no redirect URI":         client("id: a, name: A"),
+		"http redirect URI":       client("id: a, name: A, redirect_uris: ['http://app.example/cb']"),
+		"app scheme":              client("id: a, name: A, redirect_uris: ['app:/cb']"),
+		"fragment":                client("id: a, name: A, redirect_uris: ['https://app.example/cb#x']"),
+	} {
+		if _, err := load(bad); err == nil || !strings.Contains(err.Error(), "mcp.oauth") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // ADR-0094: memory.fast_forward defaults to on, and is turned off by the file key or by its environment variable.
 func TestAgentMemoryFastForward(t *testing.T) {
 	const url = "SPACEMAN_AGENT_CENTRAL_URL=https://c.example.com"

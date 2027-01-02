@@ -147,7 +147,7 @@ func (q *Queries) DeleteThrottle(ctx context.Context, key string) error {
 }
 
 const getAPIToken = `-- name: GetAPIToken :one
-SELECT id, name, user_id, mac, hint, created_at, expires_at, never_expires, parent_token_id, last_used_at, last_used_ip, revoked_at, revoked_by, purpose FROM api_tokens WHERE id = ?
+SELECT id, name, user_id, mac, hint, created_at, expires_at, never_expires, parent_token_id, last_used_at, last_used_ip, revoked_at, revoked_by, purpose, mcp_client_id FROM api_tokens WHERE id = ?
 `
 
 func (q *Queries) GetAPIToken(ctx context.Context, id string) (ApiToken, error) {
@@ -168,12 +168,13 @@ func (q *Queries) GetAPIToken(ctx context.Context, id string) (ApiToken, error) 
 		&i.RevokedAt,
 		&i.RevokedBy,
 		&i.Purpose,
+		&i.McpClientID,
 	)
 	return i, err
 }
 
 const getAPITokenByMAC = `-- name: GetAPITokenByMAC :one
-SELECT id, name, user_id, mac, hint, created_at, expires_at, never_expires, parent_token_id, last_used_at, last_used_ip, revoked_at, revoked_by, purpose FROM api_tokens WHERE mac = ?
+SELECT id, name, user_id, mac, hint, created_at, expires_at, never_expires, parent_token_id, last_used_at, last_used_ip, revoked_at, revoked_by, purpose, mcp_client_id FROM api_tokens WHERE mac = ?
 `
 
 func (q *Queries) GetAPITokenByMAC(ctx context.Context, mac []byte) (ApiToken, error) {
@@ -194,6 +195,7 @@ func (q *Queries) GetAPITokenByMAC(ctx context.Context, mac []byte) (ApiToken, e
 		&i.RevokedAt,
 		&i.RevokedBy,
 		&i.Purpose,
+		&i.McpClientID,
 	)
 	return i, err
 }
@@ -422,8 +424,8 @@ func (q *Queries) GetWebSession(ctx context.Context, idHash []byte) (WebSession,
 }
 
 const insertAPIToken = `-- name: InsertAPIToken :exec
-INSERT INTO api_tokens (id, name, user_id, mac, hint, created_at, expires_at, never_expires, parent_token_id, purpose)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO api_tokens (id, name, user_id, mac, hint, created_at, expires_at, never_expires, parent_token_id, purpose, mcp_client_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertAPITokenParams struct {
@@ -437,6 +439,7 @@ type InsertAPITokenParams struct {
 	NeverExpires  int64
 	ParentTokenID sql.NullString
 	Purpose       string
+	McpClientID   string
 }
 
 func (q *Queries) InsertAPIToken(ctx context.Context, arg InsertAPITokenParams) error {
@@ -451,6 +454,7 @@ func (q *Queries) InsertAPIToken(ctx context.Context, arg InsertAPITokenParams) 
 		arg.NeverExpires,
 		arg.ParentTokenID,
 		arg.Purpose,
+		arg.McpClientID,
 	)
 	return err
 }
@@ -624,7 +628,7 @@ func (q *Queries) InsertWebSession(ctx context.Context, arg InsertWebSessionPara
 }
 
 const listAPITokens = `-- name: ListAPITokens :many
-SELECT id, name, user_id, mac, hint, created_at, expires_at, never_expires, parent_token_id, last_used_at, last_used_ip, revoked_at, revoked_by, purpose FROM api_tokens ORDER BY revoked_at IS NOT NULL, created_at DESC
+SELECT id, name, user_id, mac, hint, created_at, expires_at, never_expires, parent_token_id, last_used_at, last_used_ip, revoked_at, revoked_by, purpose, mcp_client_id FROM api_tokens ORDER BY revoked_at IS NOT NULL, created_at DESC
 `
 
 func (q *Queries) ListAPITokens(ctx context.Context) ([]ApiToken, error) {
@@ -651,6 +655,7 @@ func (q *Queries) ListAPITokens(ctx context.Context) ([]ApiToken, error) {
 			&i.RevokedAt,
 			&i.RevokedBy,
 			&i.Purpose,
+			&i.McpClientID,
 		); err != nil {
 			return nil, err
 		}
@@ -666,7 +671,7 @@ func (q *Queries) ListAPITokens(ctx context.Context) ([]ApiToken, error) {
 }
 
 const listAPITokensByUser = `-- name: ListAPITokensByUser :many
-SELECT id, name, user_id, mac, hint, created_at, expires_at, never_expires, parent_token_id, last_used_at, last_used_ip, revoked_at, revoked_by, purpose FROM api_tokens WHERE user_id = ? ORDER BY revoked_at IS NOT NULL, created_at DESC
+SELECT id, name, user_id, mac, hint, created_at, expires_at, never_expires, parent_token_id, last_used_at, last_used_ip, revoked_at, revoked_by, purpose, mcp_client_id FROM api_tokens WHERE user_id = ? AND mcp_client_id = '' ORDER BY revoked_at IS NOT NULL, created_at DESC
 `
 
 func (q *Queries) ListAPITokensByUser(ctx context.Context, userID string) ([]ApiToken, error) {
@@ -693,6 +698,7 @@ func (q *Queries) ListAPITokensByUser(ctx context.Context, userID string) ([]Api
 			&i.RevokedAt,
 			&i.RevokedBy,
 			&i.Purpose,
+			&i.McpClientID,
 		); err != nil {
 			return nil, err
 		}
@@ -713,6 +719,83 @@ SELECT id FROM api_tokens WHERE parent_token_id = ?1 AND revoked_at IS NULL ORDE
 
 func (q *Queries) ListActiveChildAPITokens(ctx context.Context, parent sql.NullString) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listActiveChildAPITokens, parent)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMCPConnectionsByUser = `-- name: ListMCPConnectionsByUser :many
+SELECT id, name, user_id, mac, hint, created_at, expires_at, never_expires, parent_token_id, last_used_at, last_used_ip, revoked_at, revoked_by, purpose, mcp_client_id FROM api_tokens WHERE user_id = ?1 AND mcp_client_id <> '' AND revoked_at IS NULL AND expires_at > ?2
+ORDER BY created_at DESC, id DESC
+`
+
+type ListMCPConnectionsByUserParams struct {
+	UserID string
+	Now    int64
+}
+
+func (q *Queries) ListMCPConnectionsByUser(ctx context.Context, arg ListMCPConnectionsByUserParams) ([]ApiToken, error) {
+	rows, err := q.db.QueryContext(ctx, listMCPConnectionsByUser, arg.UserID, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ApiToken{}
+	for rows.Next() {
+		var i ApiToken
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.UserID,
+			&i.Mac,
+			&i.Hint,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.NeverExpires,
+			&i.ParentTokenID,
+			&i.LastUsedAt,
+			&i.LastUsedIp,
+			&i.RevokedAt,
+			&i.RevokedBy,
+			&i.Purpose,
+			&i.McpClientID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMCPConnectionsInDomain = `-- name: ListMCPConnectionsInDomain :many
+SELECT t.id FROM api_tokens t WHERE t.mcp_client_id <> '' AND t.revoked_at IS NULL
+  AND EXISTS (SELECT 1 FROM role_grants g WHERE g.subject = 'token:' || t.id AND g.domain = ?1) ORDER BY t.id
+`
+
+func (q *Queries) ListMCPConnectionsInDomain(ctx context.Context, domain string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listMCPConnectionsInDomain, domain)
 	if err != nil {
 		return nil, err
 	}

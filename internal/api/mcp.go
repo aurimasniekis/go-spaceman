@@ -34,8 +34,9 @@ const mcpMinProtocolVersion = "2025-06-18"
 //
 //   - a request a browser sends (Origin or Sec-Fetch-* headers) is refused, and no CORS headers are ever sent, so no
 //     web page can call it with the operator's credentials;
-//   - only a bearer API token: a session cookie and the root token are refused; internal tokens (purpose
-//     spaceman_mcp) never authenticate as bearers, and are refused here as well;
+//   - only a bearer API token, or the access token of a client connected with OAuth (ADR-0135): a session cookie and the
+//     root token are refused; internal tokens (purpose spaceman_mcp) never authenticate as bearers, and are refused here
+//     as well;
 //   - each token gets its own call rate, and a request carries one JSON-RPC message: a batch (a body that starts with
 //     "[") is refused before anything in it runs, as is a protocol version older than mcpMinProtocolVersion.
 //
@@ -44,15 +45,14 @@ const mcpMinProtocolVersion = "2025-06-18"
 func (d *Deps) mcpEndpoint(next http.Handler) http.Handler {
 	perToken := newIPLimiter(rate.Limit(mcpTokenRate), mcpTokenBurst)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" || r.Header.Get("Sec-Fetch-Mode") != "" {
+		if fromBrowser(r) {
 			writeProblem(w, newProblem(http.StatusForbidden, apperr.CodeForbidden, "the MCP endpoint does not serve browsers", nil))
 			return
 		}
 		p := PrincipalFrom(r.Context())
 		switch {
 		case p == nil:
-			w.Header().Set("WWW-Authenticate", `Bearer realm="spaceman"`)
-			writeProblem(w, errUnauthenticated())
+			d.writeUnauthenticated(w, r, false)
 			return
 		case p.TokenID == "" || p.User == nil || p.IsRoot():
 			writeProblem(w, newProblem(http.StatusForbidden, apperr.CodeForbidden,

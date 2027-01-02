@@ -53,6 +53,9 @@ type Principal struct {
 	// TokenPurpose is the purpose of that token: "" for a bearer token, TokenPurposeSpacemanMCP for the internal token
 	// of a SpaceMan MCP server (ADR-0063), which never comes from a request.
 	TokenPurpose string
+	// MCPClientID is set when the token is an MCP client's OAuth connection (ADR-0135), which only the MCP endpoint
+	// accepts.
+	MCPClientID string
 	// RunID is the agent run a SpaceMan MCP call acts for (ADR-0063); it is recorded in the audit, never authorized.
 	RunID string
 	// MCPEndpoint is set on a bearer API token's principal for a call through the external MCP endpoint

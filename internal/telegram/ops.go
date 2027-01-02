@@ -350,7 +350,13 @@ var Ops = map[string]api.TelegramClass{
 	"update-inquiry-settings": api.TelegramExcluded,
 	"get-inquiry-account":     api.TelegramExcluded,
 	"confirm-inquiry-account": api.TelegramExcluded,
-	"unblock-inquiry-account": api.TelegramExcluded,
+	// Connecting MCP clients with OAuth (ADR-0135): a person's own browser session.
+	"open-mcp-authorization":    api.TelegramExcluded,
+	"approve-mcp-authorization": api.TelegramExcluded,
+	"deny-mcp-authorization":    api.TelegramExcluded,
+	"list-my-mcp-connections":   api.TelegramExcluded,
+	"end-my-mcp-connection":     api.TelegramExcluded,
+	"unblock-inquiry-account":   api.TelegramExcluded,
 
 	// Fleet-scope grants (ADR-0106): installation administration with step-up, never from a chat.
 	"list-event-fleet-scope-grants":  api.TelegramExcluded,

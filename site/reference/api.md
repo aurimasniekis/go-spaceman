@@ -412,6 +412,16 @@ Administrative API for SpaceMan. Browser sessions use a session cookie and send 
 | `GET` | `/mcp-servers/spaceman/tools` | `list-spaceman-mcp-tools` | Tools a SpaceMan MCP server can offer |
 | `GET` | `/spaces/{space_id}/mcp-servers` | `list-space-mcp-grants` | MCP servers granted in a space |
 
+### mcp-connections
+
+| Method | Path | Operation | Summary |
+|---|---|---|---|
+| `POST` | `/mcp-authorizations` | `open-mcp-authorization` | Check an MCP client's request for access |
+| `POST` | `/mcp-authorizations/approve` | `approve-mcp-authorization` | Connect an MCP client |
+| `POST` | `/mcp-authorizations/deny` | `deny-mcp-authorization` | Refuse an MCP client's request |
+| `GET` | `/mcp-connections` | `list-my-mcp-connections` | Your connected MCP clients |
+| `DELETE` | `/mcp-connections/{connection_id}` | `end-my-mcp-connection` | Disconnect an MCP client |
+
 ### memory
 
 | Method | Path | Operation | Summary |

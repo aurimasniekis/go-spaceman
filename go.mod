@@ -4,6 +4,8 @@ go 1.27.5
 
 require (
 	github.com/aurimasniekis/go-pulse v0.1.7
+	github.com/aurimasniekis/go-x/auth/oauth v0.7.2
+	github.com/aurimasniekis/go-x/netpolicy v0.3.2
 	github.com/casbin/casbin/v2 v2.135.0
 	github.com/coder/websocket v1.8.15
 	github.com/coreos/go-oidc/v3 v3.21.0
@@ -37,6 +39,9 @@ require (
 
 require (
 	github.com/antithesishq/antithesis-sdk-go v0.8.0-default-no-op // indirect
+	github.com/aurimasniekis/go-x/auth/token v0.8.0 // indirect
+	github.com/aurimasniekis/go-x/ratelimit v0.3.0 // indirect
+	github.com/aurimasniekis/go-x/ulid v0.3.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bmatcuk/doublestar/v4 v4.6.1 // indirect
 	github.com/casbin/govaluate v1.3.0 // indirect

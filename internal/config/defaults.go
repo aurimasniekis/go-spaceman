@@ -59,6 +59,12 @@ func Default() *Config {
 			EventWaitMaxMinutes:                1440, EventWaitsPerInstance: 10, EventWaitsPerSpace: 100},
 		Shutdown: ShutdownConfig{Timeout: Duration(30 * time.Second)},
 		Telegram: TelegramConfig{APIBaseURL: botapi.DefaultBaseURL},
+		MCP: MCPConfig{OAuth: MCPOAuthConfig{ClientMetadataURLs: []string{
+			"https://chatgpt.com/oauth/client.json",
+			"https://claude.ai/oauth/mcp-oauth-client-metadata",
+			"https://claude.ai/oauth/claude-code-client-metadata",
+			"https://vscode.dev/oauth/client-metadata.json",
+		}}},
 	}
 }
 

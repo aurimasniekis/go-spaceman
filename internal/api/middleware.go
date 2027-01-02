@@ -163,6 +163,13 @@ func (d *Deps) authenticate(next http.Handler) http.Handler {
 			tok := strings.TrimPrefix(authz, bearerPrefix)
 			var err error
 			switch {
+			case d.MCPOAuth != nil && r.URL.Path == MCPPath && d.MCPOAuth.IsAccessToken(tok):
+				// An MCP client's access token expires every hour, and the client renews it only after a 401. Many clients
+				// share a provider's addresses, so a refused one is never counted or answered with 429 (ADR-0135).
+				if p, err = d.MCPOAuth.Authenticate(ctx, tok, ip); errors.Is(err, auth.ErrUnauthorized) {
+					d.writeUnauthenticated(w, r, true)
+					return
+				}
 			case strings.HasPrefix(tok, auth.RootTokenPrefix):
 				p, err = d.Auth.AuthenticateRootToken(ctx, tok, ip)
 			case strings.HasPrefix(tok, auth.APITokenPrefix):
@@ -176,7 +183,7 @@ func (d *Deps) authenticate(next http.Handler) http.Handler {
 					return
 				}
 				if errors.Is(err, auth.ErrUnauthorized) {
-					writeProblem(w, errUnauthenticated())
+					d.writeUnauthenticated(w, r, true)
 				} else {
 					var pr *Problem
 					if !errors.As(d.fail(ctx, "authenticate", err), &pr) {
@@ -191,6 +198,12 @@ func (d *Deps) authenticate(next http.Handler) http.Handler {
 			if pp, err := d.Auth.Authenticate(ctx, ck.Value); err == nil {
 				p = pp
 			}
+		}
+		if d.MCPOAuth != nil && r.URL.Path == MCPPath && !bearer && sessionTokenFrom(ctx) == "" && !fromBrowser(r) {
+			// How an MCP client finds out where to sign in (RFC 9728). Nothing runs without a token, and a request with a
+			// session cookie or from a browser still meets the cross-site check below.
+			d.writeUnauthenticated(w, r, false)
+			return
 		}
 		if mutating(r.Method) && !bearer && !d.sameOrigin(r) {
 			writeProblem(w, errCrossSite())
@@ -212,6 +225,23 @@ func (d *Deps) authenticate(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// writeUnauthenticated answers 401. On the MCP endpoint it says how to authenticate; invalid: the request had a token.
+func (d *Deps) writeUnauthenticated(w http.ResponseWriter, r *http.Request, invalid bool) {
+	if r.URL.Path == MCPPath && d.MCP != nil {
+		challenge := `Bearer realm="spaceman"`
+		if d.MCPOAuth != nil {
+			challenge = d.MCPOAuth.Challenge(invalid)
+		}
+		w.Header().Set("WWW-Authenticate", challenge)
+	}
+	writeProblem(w, errUnauthenticated())
+}
+
+// fromBrowser reports whether a browser sent the request.
+func fromBrowser(r *http.Request) bool {
+	return r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" || r.Header.Get("Sec-Fetch-Mode") != ""
 }
 
 func mutating(method string) bool {

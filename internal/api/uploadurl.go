@@ -71,6 +71,9 @@ func registerUploadURL(api huma.API, d *Deps, svc *attachments.Service) {
 			switch {
 			case p.Internal():
 				return nil, d.fail(ctx, "attachments.upload_url", apperr.New(apperr.CodeForbidden, "agents upload files with spaceman_attachment_upload"))
+			case p.MCPClientID != "":
+				// The URL works outside the MCP endpoint, where a connection is nothing (ADR-0135).
+				return nil, d.fail(ctx, "attachments.upload_url", apperr.New(apperr.CodeForbidden, "an MCP client connected with OAuth can't upload files"))
 			case p.TokenID == "" || p.User == nil:
 				return nil, d.fail(ctx, "attachments.upload_url", apperr.New(apperr.CodeForbidden, "an upload URL needs a user's API token; use upload-attachment instead"))
 			}
