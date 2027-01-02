@@ -1,7 +1,8 @@
 import DOMPurify, { type DOMPurify as Purifier } from 'dompurify'
-import { Marked, Renderer, type Tokens } from 'marked'
+import { Marked, type MarkedExtension, Renderer, type Tokens } from 'marked'
 import markedFootnote from 'marked-footnote'
 import { API_PREFIX } from '@/api/session'
+import { nestsTooDeeply } from '@/lib/markdownDepth'
 
 /** Markdown bodies reference attachments as spaceman://attachment/<id> (SM-ATT-005). */
 export const ATTACHMENT_URI = 'spaceman://attachment/'
@@ -88,6 +89,16 @@ export const MARKDOWN_LIMITS = {
    * in quadratic time: 8,000 unmatched "*a " took 15 seconds.
    */
   delimiters: 256,
+  /**
+   * Footnote references and notes in one body; with more, footnotes are shown as written. Rendering them slows down with
+   * the square of their number (6,000 took 8 seconds).
+   */
+  footnotes: 1_000,
+  /**
+   * Table cells in one body. Every row has as many as its header, so 50 KB of a wide header and short rows is millions
+   * of cells and crashes the tab; with more, the body shows as plain text.
+   */
+  tableCells: 100_000,
 } as const
 
 /** The statements of a diagram's source, as counted against the limits (lines and `;` or `&` separated parts). */
@@ -224,7 +235,7 @@ const FORBID_ATTR = ['style', 'srcset', 'sizes', 'usemap', 'ismap', 'background'
 
 // Hardening: a body keeps only the classes and data attributes the renderer below (and marked-footnote) writes. Add any
 // new one here, or sanitizing removes it. IDs, tabindex and sr-only are limited to where the renderer writes them.
-const OWN_CLASS = /^(?:sm-anchor|sm-codeblock|sm-mermaid|sm-table|footnotes|language-[a-z0-9_+#.-]{1,32})$/
+const OWN_CLASS = /^(?:sm-anchor|sm-codeblock|sm-mermaid|sm-table|sm-plain|sm-plain-note|footnotes|language-[a-z0-9_+#.-]{1,32})$/
 const OWN_DATA = new Set(['data-lang', 'data-sm-mermaid', 'data-footnotes', 'data-sm-fn-ref', 'data-sm-fn-backref'])
 
 /**
@@ -237,7 +248,7 @@ const MARK = `sm${Array.from(crypto.getRandomValues(new Uint32Array(2)), (n) => 
 const HIDDEN = `${MARK}sr`
 
 /** State of the one render in progress (rendering is synchronous, so module state is safe). */
-const current = { prefix: 'user-content-', slugs: new Map<string, number>(), resolve: ((id: string) => id) as AttachmentResolver, resolved: new Set<string>(), headings: new Set<string>() }
+const current = { prefix: 'user-content-', slugs: new Map<string, number>(), resolve: ((id: string) => id) as AttachmentResolver, resolved: new Set<string>(), headings: new Set<string>(), cells: 0 }
 
 const escapeHTML = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 
@@ -258,7 +269,6 @@ function fenceLang(lang?: string): string {
   return (lang ?? '').trim().split(/\s+/)[0].toLowerCase().replace(/[^a-z0-9_+#.-]/g, '').slice(0, 32)
 }
 
-const marked = new Marked({ gfm: true, breaks: true, async: false })
 // The ":" tells footnote IDs apart from heading IDs; sanitizing removes it.
 const FN = `${MARK}:fn-`
 
@@ -282,8 +292,10 @@ function separateFootnoteIDs(extension: ReturnType<typeof markedFootnote>): Retu
           .replace(`aria-describedby="${FN}label"`, `aria-describedby="${FN}:label"`)
       }
       if (e.name !== 'footnotes') return html
-      let out = html.replace(`<h2 id="${FN}label"`, `<h2 id="${FN}:label"`)
-      // The back links are replaced in the order they were written: two of them can read the same before.
+      const out = html.replace(`<h2 id="${FN}label"`, `<h2 id="${FN}:label"`)
+      // The back links are replaced in the order they were written: two of them can read the same before. The parts are
+      // joined at the end, so the work does not grow with the links times the length.
+      const parts: string[] = []
       let from = 0
       for (const item of token.items as { label: string; refs: unknown[] }[]) {
         const label = encodeURIComponent(item.label)
@@ -292,18 +304,33 @@ function separateFootnoteIDs(extension: ReturnType<typeof markedFootnote>): Retu
           const after = `href="#${FN}ref:${label}${i ? `:${i + 1}` : ''}" data-${FN}backref`
           const at = out.indexOf(before, from)
           if (at < 0) return
-          out = out.slice(0, at) + after + out.slice(at + before.length)
-          from = at + after.length
+          parts.push(out.slice(from, at), after)
+          from = at + before.length
         })
       }
-      return out
+      return parts.join('') + out.slice(from)
     }
   }
   return extension
 }
 
-marked.use(separateFootnoteIDs(markedFootnote({ prefixId: FN, description: 'Footnotes', headingClass: HIDDEN })))
-marked.use({
+// A footnote marker, or the rest of a line that does not close one: taking that too reads each character once.
+const FOOTNOTE = /\[\^[^\]\n]*\]?/g
+
+const rendering: MarkedExtension = {
+  tokenizer: {
+    // Runs before marked builds the cells. False hands the table on to marked's own tokenizer.
+    table(src: string) {
+      const m = this.rules.block.table.exec(src)
+      if (m) {
+        const columns = m[2].replace(/^[\s|]+|[\s|]+$/g, '').split('|').length
+        const rows = 1 + (m[3]?.trimEnd().split('\n').length ?? 0)
+        current.cells += columns * rows
+        if (current.cells > MARKDOWN_LIMITS.tableCells) throw new Error('too many table cells')
+      }
+      return false
+    },
+  },
   renderer: {
     code({ text, lang }: Tokens.Code) {
       const l = fenceLang(lang)
@@ -327,6 +354,19 @@ marked.use({
   hooks: {
     // marked-footnote names its data attributes after its ID prefix.
     postprocess: (html: string) => html.replaceAll(`data-${MARK}:`, 'data-sm-'),
+  },
+}
+
+const marked = new Marked({ gfm: true, breaks: true, async: false })
+marked.use(separateFootnoteIDs(markedFootnote({ prefixId: FN, description: 'Footnotes', headingClass: HIDDEN })), rendering)
+
+// For bodies over the footnote limit. A note's line is not a link definition either, which would hide it.
+const withoutFootnotes = new Marked({ gfm: true, breaks: true, async: false })
+withoutFootnotes.use(rendering, {
+  tokenizer: {
+    def(src: string) {
+      return /^ {0,3}\[\^/.test(src) ? undefined : false
+    },
   },
 })
 
@@ -435,12 +475,18 @@ export function renderMarkdown(md: string, spaceId: string, opts: RenderOptions 
   current.resolve = opts.resolveAttachment ?? spaceAttachments(spaceId)
   current.resolved = new Set()
   current.headings = new Set()
+  current.cells = 0
+  // A pathological body (nesting deep enough to exhaust the parser's stack or to slow down sanitizing, or a huge
+  // table) shows as plain text.
+  const plainText = () => `<p class="sm-plain-note">Shown as plain text: too complex to format</p><pre class="sm-plain" tabindex="0">${escapeHTML(md)}</pre>`
   let html: string
   try {
-    html = marked.parse(limitNesting(md)) as string
+    const footnotes = md.match(FOOTNOTE)?.filter((m) => m.length > 3 && m.endsWith(']')).length ?? 0
+    const parser = footnotes > MARKDOWN_LIMITS.footnotes ? withoutFootnotes : marked
+    html = parser.parse(limitNesting(md)) as string
+    if (nestsTooDeeply(html)) html = plainText()
   } catch {
-    // A pathological body (for example nesting deep enough to exhaust the parser's stack) shows as plain text.
-    html = `<pre tabindex="0">${escapeHTML(md)}</pre>`
+    html = plainText()
   }
   // Raw HTML can turn the renderer's markup into text or an attribute value: no mark stays in the output.
   return purify().sanitize(html, { FORBID_TAGS, FORBID_ATTR }).replaceAll(MARK, current.prefix)

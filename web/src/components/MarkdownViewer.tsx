@@ -140,7 +140,7 @@ function Document({ file }: { file: ViewerDocument }) {
 }
 
 function Status({ state }: { state: Exclude<Loaded['state'], 'text'> }) {
-  if (state === 'loading') return <Loader aria-label="Loading document" />
+  if (state === 'loading') return <Loader role="status" aria-label="Loading document" />
   const [title, text] = {
     large: ['This file is too large to show', `Files up to ${formatBytes(MARKDOWN_FILE_LIMIT)} open here. Download it to read it.`],
     binary: ["This file isn't text", 'Download it instead.'],

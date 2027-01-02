@@ -405,3 +405,58 @@ describe('hardening: IDs, focus and hidden text', () => {
     expect(body.querySelector('h2.sm-table')?.textContent).toBe('c')
   })
 })
+
+describe('limits of one body', () => {
+  const fill = (unit: string, size = 200_000) => unit.repeat(Math.ceil(size / unit.length))
+  const body = (md: string) => new DOMParser().parseFromString(renderMarkdown(md, 'spc_1'), 'text/html').body
+  // Generous: without the limits these take far longer, and a loaded CI runner is much slower than a workstation.
+  const slow = { timeout: 30_000 }
+
+  it.each([
+    ['blocks', fill('<div>')],
+    ['blocks on their own lines', fill('<div>\n')],
+    ['tables', fill('<table><tr><td>')],
+    ['formatting', fill('<b>')],
+  ])('shows deeply nested %s as plain text', slow, (_, md) => {
+    const out = body(md)
+    expect(Array.from(out.children, (c) => c.tagName)).toEqual(['P', 'PRE'])
+    expect(out.firstElementChild?.textContent).toBe('Shown as plain text: too complex to format')
+    expect(out.querySelector('pre.sm-plain')?.textContent).toBe(md)
+  })
+
+  it('renders the raw HTML and nested Markdown of an ordinary body', () => {
+    const out = body(`<details><summary>more</summary>\n\n${'> '.repeat(8)}- **a** *b*\n\n</details>\n\n` + '<p align="center"><a href="https://example.com"><b>x</b></a></p>\n\n'.repeat(200))
+    expect(out.querySelector('details blockquote li strong')).not.toBeNull()
+    expect(out.querySelectorAll('p a b')).toHaveLength(200)
+  })
+
+  it('shows footnotes as written when there are too many', slow, () => {
+    const notes = (n: number) => Array.from({ length: n }, (_, i) => `a[^${i}]\n\n[^${i}]: note ${i}`).join('\n\n')
+    expect(body(notes(MARKDOWN_LIMITS.footnotes / 2)).querySelector('section.footnotes')).not.toBeNull()
+    const out = body(`# Title\n\n${notes(MARKDOWN_LIMITS.footnotes)}`)
+    expect(out.querySelector('section.footnotes, sup')).toBeNull()
+    expect(out.querySelector('h1')).not.toBeNull()
+    // Neither the references nor the notes are lost.
+    expect(out.textContent).toContain('a[^7]')
+    expect(out.textContent).toContain('[^7]: note 7')
+  })
+
+  it('does not count footnote markers that are never closed', () => {
+    const out = body(`${'[^open\n'.repeat(MARKDOWN_LIMITS.footnotes * 2)}\na[^1]\n\n[^1]: n`)
+    expect(out.querySelector('section.footnotes')).not.toBeNull()
+  })
+
+  it('links every one of many references to one footnote both ways', slow, () => {
+    const out = body(`${'a[^1] '.repeat(300)}\n\n[^1]: n`)
+    const back = out.querySelectorAll('a[data-sm-fn-backref]')
+    expect(back).toHaveLength(300)
+    for (const a of back) expect(out.querySelector(`[id="${a.getAttribute('href')!.slice(1)}"]`)).not.toBeNull()
+  })
+
+  it('shows a body with too many table cells as plain text', slow, () => {
+    const table = (columns: number, rows: number) => `${'|a'.repeat(columns)}|\n${'|-'.repeat(columns)}|\n${'|x\n'.repeat(rows)}`
+    expect(body(table(20, 100)).querySelectorAll('td')).toHaveLength(2_000)
+    // One huge table, and many that are each within the limit.
+    for (const md of [table(2_000, 2_000), `${table(1_000, 40)}\n`.repeat(20)]) expect(body(md).querySelector('table')).toBeNull()
+  })
+})
