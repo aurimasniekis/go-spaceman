@@ -99,8 +99,10 @@ type Item struct {
 	Version         int64     `json:"version"`
 	// Attachments is filled by Get (not by List).
 	Attachments []*attachments.Attachment `json:"attachments,omitempty"`
-	// RequesterFiles are the files handed over for the linked task (ADR-0132), filled by Get (not by List).
-	RequesterFiles []*requesterfiles.File `json:"requester_files,omitempty" doc:"Files an agent handed to the requester, for the task this item is linked to now. Not the files the item was created with (attachments), and not in the list"`
+	// RequesterFiles and RequesterFilesTakenBack are about the linked task (ADR-0132). Every answer with one item holds both,
+	// also empty; List leaves them nil, which omitzero leaves out.
+	RequesterFiles          []*requesterfiles.File      `json:"requester_files,omitzero" doc:"Files an agent handed to the requester, for the task this item is linked to now. Not the files the item was created with (attachments). Always present on one item, also empty; not in the list"`
+	RequesterFilesTakenBack []*requesterfiles.TakenBack `json:"requester_files_taken_back,omitzero" doc:"Files taken back from the requester, for the task this item is linked to now. A file handed over again leaves this list. Always present on one item, also empty; not in the list"`
 }
 
 // CreateInput is a new inbox item. Source fields come from the caller's authenticated identity, never from users' input.
@@ -371,12 +373,13 @@ func (svc *Service) get(ctx context.Context, spaceID, id string, f *Filer) (*Ite
 	if it.Attachments, err = svc.att.ListByOwner(ctx, OwnerKind, id); err != nil {
 		return nil, err
 	}
+	it.RequesterFiles, it.RequesterFilesTakenBack = []*requesterfiles.File{}, []*requesterfiles.TakenBack{}
 	if it.LinkedKind == "task" {
-		files, err := requesterfiles.ByTasks(ctx, svc.s.R(), spaceID, []string{it.LinkedID})
+		files, takenBack, err := requesterfiles.ByTask(ctx, svc.s.R(), spaceID, it.LinkedID)
 		if err != nil {
 			return nil, err
 		}
-		it.RequesterFiles = files[it.LinkedID]
+		it.RequesterFiles, it.RequesterFilesTakenBack = files, takenBack
 	}
 	return it, nil
 }
@@ -542,8 +545,18 @@ type StatusInput struct {
 	Status     string
 	Reason     string
 	DeferUntil *time.Time
+	// LinkedKind and LinkedID replace the item's link. Both empty keeps it, unless Unlink removes it.
 	LinkedKind string
 	LinkedID   string
+	Unlink     bool
+}
+
+// link is the link r has after the change.
+func (in StatusInput) link(r db.InboxItem) (kind, id string) {
+	if in.Unlink || in.LinkedKind != "" {
+		return in.LinkedKind, in.LinkedID
+	}
+	return r.LinkedKind, r.LinkedID
 }
 
 // SetStatus changes an item's status, based on the version the caller saw (a concurrent change is a conflict).
@@ -572,6 +585,9 @@ func (svc *Service) setStatus(ctx context.Context, actor audit.Actor, spaceID, i
 	if (in.LinkedKind == "") != (in.LinkedID == "") {
 		v.Add("linked_id", "linked_kind and linked_id go together")
 	}
+	if in.Unlink && (in.LinkedKind != "" || in.LinkedID != "") {
+		v.Add("unlink", "cannot be used together with linked_kind or linked_id")
+	}
 	if len(in.Reason) > 2000 {
 		v.Add("reason", "at most 2000 characters")
 	}
@@ -591,8 +607,9 @@ func (svc *Service) setStatus(ctx context.Context, actor audit.Actor, spaceID, i
 		if err := svc.UpdateStatusTx(ctx, tx, r, in); err != nil {
 			return err
 		}
+		kind, linked := in.link(r)
 		_, err = svc.audit.Append(ctx, tx, audit.Event{Actor: actor, Action: "inbox.item_status", Target: audit.Target{Type: "inbox_item", ID: id},
-			Details: map[string]any{"space_id": spaceID, "from": r.Status, "to": in.Status, "linked_kind": in.LinkedKind, "linked_id": in.LinkedID}})
+			Details: map[string]any{"space_id": spaceID, "from": r.Status, "to": in.Status, "linked_kind": kind, "linked_id": linked}})
 		return err
 	})
 	if err != nil {
@@ -601,7 +618,8 @@ func (svc *Service) setStatus(ctx context.Context, actor audit.Actor, spaceID, i
 	return svc.get(ctx, spaceID, id, f)
 }
 
-// UpdateStatusTx writes the status, reason, deferral and link of in to r, an item read in tx, and records the change.
+// UpdateStatusTx writes the status, reason and deferral of in to r, an item read in tx, and the link in.link gives, and
+// records the change.
 // A change of status also records its event for publication (SM-OBS-004); a change of only the reason, deferral or link
 // publishes nothing. It is the only writer of an item's status: a service that moves an item inside its own transaction
 // calls it too. The caller has decided that the change is allowed, and audits it.
@@ -610,8 +628,9 @@ func (svc *Service) UpdateStatusTx(ctx context.Context, tx *store.Tx, r db.Inbox
 	if in.DeferUntil != nil {
 		until = sql.NullInt64{Int64: in.DeferUntil.UnixMicro(), Valid: true}
 	}
+	linkedKind, linkedID := in.link(r)
 	n, err := tx.Q.UpdateInboxStatus(ctx, db.UpdateInboxStatusParams{Status: in.Status, StatusReason: in.Reason, DeferUntil: until,
-		LinkedKind: in.LinkedKind, LinkedID: in.LinkedID, Now: tx.NowMicros(), ID: r.ID, Version: r.Version})
+		LinkedKind: linkedKind, LinkedID: linkedID, Now: tx.NowMicros(), ID: r.ID, Version: r.Version})
 	if err != nil {
 		return err
 	}
@@ -628,7 +647,7 @@ func (svc *Service) UpdateStatusTx(ctx context.Context, tx *store.Tx, r db.Inbox
 	// item's own correlation or none; only the header falls back to the item ID.
 	ev := outbox.InboxItemStatusChanged{SpaceID: r.SpaceID, ItemID: r.ID, From: r.Status, To: in.Status, Version: r.Version + 1,
 		CorrelationID: outbox.CleanID(r.CorrelationID)}
-	if kind, id := outbox.CleanID(in.LinkedKind), outbox.CleanID(in.LinkedID); kind != "" && id != "" {
+	if kind, id := outbox.CleanID(linkedKind), outbox.CleanID(linkedID); kind != "" && id != "" {
 		ev.LinkedKind, ev.LinkedID = kind, id
 	}
 	corr := ev.CorrelationID

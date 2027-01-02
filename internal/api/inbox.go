@@ -101,7 +101,8 @@ func RegisterInbox(svc *inbox.Service) func(api huma.API, d *Deps) {
 				return &struct{ Body InboxPage }{Body: InboxPage{Items: p.Items, NextCursor: p.NextCursor, Counts: counts}}, nil
 			})
 		huma.Register(api, huma.Operation{OperationID: "get-inbox-item", Method: http.MethodGet, Path: "/spaces/{space_id}/inbox/{item_id}",
-			Summary: "Get an inbox item with its attachments", Description: "An API token with inbox:read_own instead of inbox:read gets only an item it filed; any other is not found.",
+			Summary: "Get an inbox item with its attachments", Description: "requester_files and requester_files_taken_back are about the task the item is linked to now, and empty without one. " +
+				"An API token with inbox:read_own instead of inbox:read gets only an item it filed; any other is not found.",
 			Tags: tags},
 			func(ctx context.Context, in *InboxItemPath) (*inboxItemOut, error) {
 				sc, err := ReadScopeFrom(ctx)
@@ -149,7 +150,8 @@ func RegisterInbox(svc *inbox.Service) func(api huma.API, d *Deps) {
 				return &inboxItemOut{ETag: ETag(it.Version), Body: it}, nil
 			})
 		huma.Register(api, huma.Operation{OperationID: "set-inbox-status", Method: http.MethodPost, Path: "/spaces/{space_id}/inbox/{item_id}/status",
-			Summary: "Change an inbox item's processing status", Description: "Defer (until a time), reject, mark done or associate with existing work.",
+			Summary: "Change an inbox item's processing status", Description: "Defer (until a time), reject, mark done or associate with existing work. " +
+				"The item keeps its link unless linked_kind and linked_id replace it or unlink removes it.",
 			Tags: tags},
 			func(ctx context.Context, in *struct {
 				InboxItemPath
@@ -160,6 +162,7 @@ func RegisterInbox(svc *inbox.Service) func(api huma.API, d *Deps) {
 					DeferUntil *time.Time `json:"defer_until,omitempty"`
 					LinkedKind string     `json:"linked_kind,omitempty" maxLength:"32"`
 					LinkedID   string     `json:"linked_id,omitempty" maxLength:"64"`
+					Unlink     bool       `json:"unlink,omitempty" doc:"Remove the item's link. Not together with linked_kind or linked_id"`
 				}
 			}) (*inboxItemOut, error) {
 				v, err := in.Version()
@@ -178,7 +181,7 @@ func RegisterInbox(svc *inbox.Service) func(api huma.API, d *Deps) {
 					return nil, d.fail(ctx, "inbox.status", err)
 				}
 				si := inbox.StatusInput{Status: in.Body.Status, Reason: in.Body.Reason,
-					DeferUntil: in.Body.DeferUntil, LinkedKind: in.Body.LinkedKind, LinkedID: in.Body.LinkedID}
+					DeferUntil: in.Body.DeferUntil, LinkedKind: in.Body.LinkedKind, LinkedID: in.Body.LinkedID, Unlink: in.Body.Unlink}
 				var it *inbox.Item
 				if sc.Full {
 					it, err = svc.SetStatus(ctx, Actor(ctx), in.SpaceID, in.ItemID, v, si)

@@ -81,7 +81,7 @@ Four permissions exist for narrowed grants: `inbox:read_own` reads only the inbo
 items are not found, including items another token of the same user filed), and `queue:read_own` reads only the tasks
 those items are linked to. `attachment:read_own` reads only the files an agent
 [handed to the requester](/guide/agent-tools#files-for-the-requester) for those items: the item and the task list them in
-`requester_files`, and any other attachment is not found, the token's own uploads included. A replaced token doesn't see
+`requester_files` (the item also lists the IDs of files taken back, in `requester_files_taken_back`), and any other attachment is not found, the token's own uploads included. A replaced token doesn't see
 what the old one filed, so fetch the files first. Every requester whose item is linked to a task sees all of the task's files,
 also when the item is linked later: give requesters who must not see each other's files separate tasks. `inquiry:read_own` reads only the
 [inquiries](../reference/cli/inquiry) the token asked itself. With `inbox:read`, `queue:read`, `attachment:read` or `inquiry:read` a token reads everything, as before. Linking an inbox item

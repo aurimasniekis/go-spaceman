@@ -96,4 +96,5 @@ API: `get-inbox-item`, `set-inbox-status` ([HTTP API](../api)).
 | `--linked-kind` | string |  | kind of a linked object |
 | `--reason` | string |  | reason |
 | `--space` | string |  | space ID or slug (env SPACEMAN_SPACE) |
+| `--unlink` | bool |  | remove the item's link (without it the link stays unless --linked-kind and --linked-id replace it) |
 

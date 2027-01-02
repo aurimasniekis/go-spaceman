@@ -39,6 +39,10 @@ Operators can mark an item in progress or done, defer it until a time, reject it
 change is checked against the version you saw, so two people cannot overwrite each other's decision, and every change is
 audited.
 
+An item can be **linked** to existing work, such as the task it became. A status change keeps the link: naming another one
+(`linked_kind` and `linked_id`, in the CLI `--linked-kind` and `--linked-id`) replaces it, and only `unlink`
+(`spaceman inbox set-status --unlink`) removes it.
+
 ## Files handed to the requester
 
 When the item is linked to a task, the files an agent [handed to the requester](/guide/agent-tools#files-for-the-requester)
@@ -48,6 +52,10 @@ too. **People outside the space may be able to read these files.** With write ac
 a confirmation: the requester no longer sees the file, copies already downloaded stay, the file stays in the space, and only
 control can hand it over for the task again. The [Telegram Mini App](/guide/telegram) shows these files but can't take
 them back.
+
+Over the API, one item always has `requester_files`, also empty, and `requester_files_taken_back`: the attachment ID,
+task and time of each file taken back from the requester, for the task the item is linked to now. A file handed over
+again leaves that list.
 
 ## Finding items by correlation ID
 

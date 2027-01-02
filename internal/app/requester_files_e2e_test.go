@@ -293,3 +293,153 @@ func TestRequesterFilesOverHTTP(t *testing.T) {
 	expect(t, a.do("GET", base+"/attachments/"+forB, nil), 200)
 	expect(t, b.do("GET", base+"/attachments/"+forB, nil), 200)
 }
+
+// ADR-0132 over HTTP, for a token with only the own permissions: both lists of its item are there when empty, a file taken
+// back moves from the first to the second and back again, and a status change keeps the link unless it says otherwise.
+func TestRequesterFilesTakenBackAndLinkOverHTTP(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	actor := audit.Actor{Type: audit.ActorUser, ID: "usr_test"}
+	en, err := h.c.Fleet.CreateNode(ctx, actor, fleet.CreateNodeInput{Name: "node-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp, err := h.c.Fleet.CreateSpace(ctx, actor, fleet.CreateSpaceInput{Slug: "alpha", Name: "alpha", NodeID: en.Node.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/spaces/" + sp.ID
+	full := h.client()
+	full.bearer = userToken(t, h.c.Auth, "olga@example.com", []auth.GrantInput{{Role: authz.RoleOperator, Domain: authz.Global}})
+	issue := func(name string, perms ...string) *client {
+		t.Helper()
+		r := full.do("POST", "/tokens", map[string]any{"name": name, "expires_in_days": 30,
+			"grants": []map[string]any{{"role": "operator", "domain": "*", "permissions": perms}}})
+		expect(t, r, 201)
+		var out struct {
+			Secret string `json:"secret"`
+		}
+		r.json(t, &out)
+		c := h.client()
+		c.bearer = out.Secret
+		return c
+	}
+	own := issue("intake", "inbox:write", "inbox:read_own", "queue:read_own", "attachment:read_own")
+
+	type doc struct {
+		ID         string                   `json:"id"`
+		Version    int64                    `json:"version"`
+		Status     string                   `json:"status"`
+		LinkedKind string                   `json:"linked_kind"`
+		LinkedID   string                   `json:"linked_id"`
+		Files      []requesterfiles.File    `json:"requester_files"`
+		TakenBack  []map[string]interface{} `json:"requester_files_taken_back"`
+	}
+	create := func(c *client, path string, body map[string]any) doc {
+		t.Helper()
+		r := c.do("POST", path, body)
+		expect(t, r, 201)
+		var d doc
+		r.json(t, &d)
+		return d
+	}
+	item := create(own, base+"/inbox", map[string]any{"body": "please"})
+	path := base + "/inbox/" + item.ID
+	get := func(c *client) doc {
+		t.Helper()
+		r := c.do("GET", path, nil)
+		expect(t, r, 200)
+		var d doc
+		r.json(t, &d)
+		// Present also when empty: a missing field would decode to nil.
+		if d.Files == nil || d.TakenBack == nil {
+			t.Fatalf("lists missing: %s", r.body)
+		}
+		return d
+	}
+	setStatus := func(c *client, body map[string]any) resp {
+		t.Helper()
+		return c.do("POST", path+"/status", body, "If-Match", api.ETag(get(full).Version))
+	}
+	// files checks which of the two lists of the requester's item the file is in.
+	files := func(why string, handed, takenBack []string, task string) {
+		t.Helper()
+		d := get(own)
+		var got, back []string
+		for _, f := range d.Files {
+			got = append(got, f.AttachmentID)
+		}
+		for _, f := range d.TakenBack {
+			if len(f) != 3 || f["task_id"] != task || f["taken_back_at"] == "" {
+				t.Fatalf("%s: taken back entry %v", why, f)
+			}
+			back = append(back, f["attachment_id"].(string))
+		}
+		if !slices.Equal(got, handed) || !slices.Equal(back, takenBack) {
+			t.Fatalf("%s: files %v, taken back %v; want %v, %v", why, got, back, handed, takenBack)
+		}
+	}
+	files("fresh item", nil, nil, "")
+	if l := own.do("GET", base+"/inbox", nil); l.status != 200 || strings.Contains(string(l.body), "requester_files") {
+		t.Fatalf("list: %d %s", l.status, l.body)
+	}
+
+	first := create(full, base+"/tasks", map[string]any{"title": "first"})
+	second := create(full, base+"/tasks", map[string]any{"title": "second"})
+	r := full.upload(base+"/attachments", "shot.txt", []byte("shot"))
+	expect(t, r, 201)
+	var att api.AttachmentOut
+	r.json(t, &att)
+	share := func() {
+		t.Helper()
+		if _, err := h.c.RequesterFiles.Share(ctx, actor, sp.ID, requesterfiles.ShareInput{TaskID: first.ID, AttachmentID: att.ID, Caption: "secret words"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	share()
+	expect(t, setStatus(full, map[string]any{"status": "in_progress", "linked_kind": "task", "linked_id": first.ID}), 200)
+	files("handed over", []string{att.ID}, nil, first.ID)
+
+	expect(t, full.do("DELETE", base+"/tasks/"+first.ID+"/requester-files/"+att.ID, nil), 204)
+	files("taken back", nil, []string{att.ID}, first.ID)
+	expect(t, own.do("GET", base+"/attachments/"+att.ID, nil), 404)
+	expect(t, own.do("GET", base+"/attachments/"+att.ID+"/content", nil), 404)
+	share()
+	files("handed over again", []string{att.ID}, nil, first.ID)
+
+	// Done without naming the task, by someone who may not link: the link and the files stay.
+	kept := func(c *client, status string) {
+		t.Helper()
+		r := setStatus(c, map[string]any{"status": status})
+		expect(t, r, 200)
+		var d doc
+		r.json(t, &d)
+		if d.Status != status || d.LinkedKind != "task" || d.LinkedID != first.ID || len(d.Files) != 1 || d.TakenBack == nil {
+			t.Fatalf("%s without a link: %s", status, r.body)
+		}
+	}
+	kept(full, "done")
+	kept(own, "new")
+	kept(own, "done")
+	files("done", []string{att.ID}, nil, first.ID)
+	expect(t, own.do("GET", base+"/attachments/"+att.ID, nil), 200)
+	expect(t, own.do("GET", base+"/tasks/"+first.ID, nil), 200)
+	// Setting a link still needs queue:read, the same link too.
+	expect(t, setStatus(own, map[string]any{"status": "done", "linked_kind": "task", "linked_id": first.ID}), 403)
+
+	expect(t, setStatus(full, map[string]any{"status": "done", "unlink": true, "linked_kind": "task", "linked_id": second.ID}), 422)
+	expect(t, setStatus(full, map[string]any{"status": "done", "linked_kind": "task", "linked_id": second.ID}), 200)
+	if d := get(own); d.LinkedID != second.ID {
+		t.Fatalf("replaced: %+v", d)
+	}
+	files("linked to another task", nil, nil, second.ID)
+	expect(t, own.do("GET", base+"/attachments/"+att.ID, nil), 404)
+
+	expect(t, setStatus(full, map[string]any{"status": "done", "unlink": true}), 200)
+	if d := get(own); d.LinkedKind != "" || d.LinkedID != "" {
+		t.Fatalf("unlinked: %+v", d)
+	}
+	files("unlinked", nil, nil, "")
+	expect(t, own.do("GET", base+"/tasks/"+second.ID, nil), 404)
+}
