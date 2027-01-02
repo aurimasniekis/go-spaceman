@@ -419,9 +419,9 @@ describe('limits of one body', () => {
     ['formatting', fill('<b>')],
   ])('shows deeply nested %s as plain text', slow, (_, md) => {
     const out = body(md)
-    expect(out.children).toHaveLength(1)
-    expect(out.firstElementChild?.tagName).toBe('PRE')
-    expect(out.textContent).toBe(md)
+    expect(Array.from(out.children, (c) => c.tagName)).toEqual(['P', 'PRE'])
+    expect(out.firstElementChild?.textContent).toBe('Shown as plain text: too complex to format')
+    expect(out.querySelector('pre.sm-plain')?.textContent).toBe(md)
   })
 
   it('renders the raw HTML and nested Markdown of an ordinary body', () => {
@@ -439,6 +439,11 @@ describe('limits of one body', () => {
     // Neither the references nor the notes are lost.
     expect(out.textContent).toContain('a[^7]')
     expect(out.textContent).toContain('[^7]: note 7')
+  })
+
+  it('does not count footnote markers that are never closed', () => {
+    const out = body(`${'[^open\n'.repeat(MARKDOWN_LIMITS.footnotes * 2)}\na[^1]\n\n[^1]: n`)
+    expect(out.querySelector('section.footnotes')).not.toBeNull()
   })
 
   it('links every one of many references to one footnote both ways', slow, () => {

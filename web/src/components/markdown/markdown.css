@@ -54,6 +54,16 @@
   outline-offset: 2px;
 }
 
+/* A body too complex to format: a note, then its text with long lines wrapped. */
+.sm-markdown .sm-plain-note {
+  color: var(--mantine-color-dimmed);
+  font-size: var(--mantine-font-size-sm);
+}
+
+.sm-markdown pre.sm-plain {
+  white-space: pre-wrap;
+}
+
 /* Wide tables scroll inside their block. */
 .sm-markdown .sm-table {
   max-width: 100%;

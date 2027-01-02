@@ -20,6 +20,11 @@ describe('nestsTooDeeply', () => {
     ['tags in text-only elements', `<textarea>${times('<div>')}</textarea><style>${times('<div>')}</style>`],
     ['inline SVG shapes', `<svg><g>${times('<path d="M0"/>')}</g></svg>`],
     ['escaped tags', times('&lt;div&gt;')],
+    ['list items the next one closes', `<ul>${times('<li>x')}</ul><ol>${times('<li><a href="#">x</a></li>')}</ol><dl>${times('<dt>a<dd>b')}</dl>`],
+    ['lists closed without closing their items', times('<ul><li>x</ul><dl><dt>a</dl>')],
+    ['paragraphs left open in blocks', times('<div><p>x</div><section><p><b>y</b></section>')],
+    ['paragraphs around and inside inline elements', times('<p><span>x</span></p><span><p>y</p></span><a href="#"><p></a></p>')],
+    ['self-closed drawings', times('<svg/><math/>')],
     ['an unfinished tag', times('<div ', 1_000)],
     ['an unfinished comment', `<!--${times('<div>')}`],
   ])('does not count %s', (_, html) => {
@@ -39,6 +44,15 @@ describe('nestsTooDeeply', () => {
     ['self-closing shapes after SVG was left', `<svg><div></div>${times('<path/>')}`],
     ['elements that nest in SVG', `<svg>${times('<td>')}`],
     ['markup in a text element of SVG', `<svg><style>${times('<g>')}`],
+    ['end tags ignored over an open paragraph', times('<span><p></span></p>')],
+    ['list items of two kinds', times('<li><dd>')],
+    ['terms and list items', times('<dt><li>')],
+    ['tags after a text element the parser may skip in a template', `<div><template><col><textarea></template>${times('<b>')}`],
+    ['templates after a text element the parser may skip', `<div><template><col><textarea>${times('<template>')}`],
+    ['tags after a text element the parser may skip in a frameset', `<frameset><textarea>${times('<frameset>')}`],
+    ['self-closing shapes after an end tag that left SVG', `<div><svg><g></svg>${times('<path/>')}`],
+    ['links in SVG', `<svg>${times('<a>')}`],
+    ['self-closing shapes after a self-closed drawing', `<svg/>${times('<path/>')}`],
     ['formatting opened again in every block', opening((i) => `<b id="x${i}">`, 60) + times('<p>x', 3_000)],
   ])('counts %s', (_, html) => {
     expect(nestsTooDeeply(html)).toBe(true)

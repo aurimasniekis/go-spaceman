@@ -235,7 +235,7 @@ const FORBID_ATTR = ['style', 'srcset', 'sizes', 'usemap', 'ismap', 'background'
 
 // Hardening: a body keeps only the classes and data attributes the renderer below (and marked-footnote) writes. Add any
 // new one here, or sanitizing removes it. IDs, tabindex and sr-only are limited to where the renderer writes them.
-const OWN_CLASS = /^(?:sm-anchor|sm-codeblock|sm-mermaid|sm-table|footnotes|language-[a-z0-9_+#.-]{1,32})$/
+const OWN_CLASS = /^(?:sm-anchor|sm-codeblock|sm-mermaid|sm-table|sm-plain|sm-plain-note|footnotes|language-[a-z0-9_+#.-]{1,32})$/
 const OWN_DATA = new Set(['data-lang', 'data-sm-mermaid', 'data-footnotes', 'data-sm-fn-ref', 'data-sm-fn-backref'])
 
 /**
@@ -314,7 +314,8 @@ function separateFootnoteIDs(extension: ReturnType<typeof markedFootnote>): Retu
   return extension
 }
 
-const FOOTNOTE = /\[\^[^\]\n]+\]/g
+// A footnote marker, or the rest of a line that does not close one: taking that too reads each character once.
+const FOOTNOTE = /\[\^[^\]\n]*\]?/g
 
 const rendering: MarkedExtension = {
   tokenizer: {
@@ -477,10 +478,11 @@ export function renderMarkdown(md: string, spaceId: string, opts: RenderOptions 
   current.cells = 0
   // A pathological body (nesting deep enough to exhaust the parser's stack or to slow down sanitizing, or a huge
   // table) shows as plain text.
-  const plainText = () => `<pre tabindex="0">${escapeHTML(md)}</pre>`
+  const plainText = () => `<p class="sm-plain-note">Shown as plain text: too complex to format</p><pre class="sm-plain" tabindex="0">${escapeHTML(md)}</pre>`
   let html: string
   try {
-    const parser = (md.match(FOOTNOTE)?.length ?? 0) > MARKDOWN_LIMITS.footnotes ? withoutFootnotes : marked
+    const footnotes = md.match(FOOTNOTE)?.filter((m) => m.length > 3 && m.endsWith(']')).length ?? 0
+    const parser = footnotes > MARKDOWN_LIMITS.footnotes ? withoutFootnotes : marked
     html = parser.parse(limitNesting(md)) as string
     if (nestsTooDeeply(html)) html = plainText()
   } catch {
