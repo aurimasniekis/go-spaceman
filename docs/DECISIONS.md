@@ -766,6 +766,7 @@
     - runs that were active become `unknown` with desired `stopped`; unacknowledged node commands are cancelled; every
       run credential is revoked (no pre-restore run can call tools);
     - open one-time upload URLs are deleted (ADR-0134): one used after the backup would work again;
+    - every MCP client connected with OAuth is disconnected (ADR-0135): one ended after the backup would work again;
     - every event subscription gets a new cursor that replays from its oldest stored delivery (`seq`), or from its
       creation (`time`) when no delivery with a sequence is stored, with replay marking off: the Pulse durable consumer
       may have been advanced by the old installation, and replaying with deduplication (inbox dedup key per
